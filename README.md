@@ -27,7 +27,7 @@ git pull
 bash install-vesper.sh
 ```
 
-It clones this repo to `~/VESPER`, runs the installer, logs you in to Claude, starts the service and adds the **VESPER** page to CYBERDECK (press `0`). Run it again any time to update VESPER.
+It clones this repo to `~/Vesper`, runs the installer, logs you in to Claude, starts the service and adds the **VESPER** page to CYBERDECK (press `0`). Run it again any time to update VESPER.
 
 ## Install by hand
 
@@ -36,8 +36,8 @@ It clones this repo to `~/VESPER`, runs the installer, logs you in to Claude, st
 1. Use **64-bit Raspberry Pi OS** (Lite is fine). The Agent SDK has no 32-bit ARM build.
 2. Get the code and run the installer:
    ```bash
-   git clone https://github.com/notthepotato/VESPER ~/VESPER
-   cd ~/VESPER
+   git clone https://github.com/notthepotato/Vesper ~/Vesper
+   cd ~/Vesper
    bash install.sh
    ```
 
@@ -86,7 +86,7 @@ On the iPhone: install the Tailscale app and sign in with the same account. Chec
 
 ## Make the iPhone Shortcut
 
-Get your password from the deck first: `grep VESPER_TOKEN ~/VESPER/.env`
+Get your password from the deck first: `grep VESPER_TOKEN ~/Vesper/.env`
 
 In the **Shortcuts** app, tap **+** and name the shortcut **Vesper**. Add these actions:
 

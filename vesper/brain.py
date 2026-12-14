@@ -89,8 +89,8 @@ class Brain:
             )
         if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
             log.warning(
-                "CLAUDE_CODE_OAUTH_TOKEN isn't set. Run `.venv/bin/claude setup-token` and put the "
-                "token in .env (unless you logged in another way)."
+                "CLAUDE_CODE_OAUTH_TOKEN isn't set. Run `bash login.sh` to log in with your Claude plan "
+                "(unless you logged in another way)."
             )
 
     # ------------------------------------------------------------------
@@ -176,7 +176,7 @@ class Brain:
             except ClaudeSDKError as e:
                 log.error("Agent SDK error: %s", e)
                 if "authentication" in str(e).lower() or "login" in str(e).lower():
-                    spoken = "My Claude login isn't working. Run claude setup-token again."
+                    spoken = "My Claude login isn't working. Run the login script again."
                 else:
                     spoken = "Sorry, I couldn't reach my brain just now."
                 return self._record(
