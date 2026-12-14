@@ -1,0 +1,124 @@
+"""Settings for VESPER, read from environment variables (and a .env file next to the project).
+
+Every setting is VESPER_<NAME>. The old JARVIS_<NAME> spelling from phase 1 still works as a fallback,
+so an existing Jarvis .env keeps working after the rename.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+
+
+def load_dotenv(path: Path) -> None:
+    """Minimal .env loader. Values already in the environment win (systemd sets them first)."""
+    if not path.is_file():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+def _env(name: str, default: str = "") -> str:
+    """VESPER_<name>, falling back to the phase-1 JARVIS_<name>."""
+    for key in (f"VESPER_{name}", f"JARVIS_{name}"):
+        val = os.environ.get(key)
+        if val is not None and val.strip() != "":
+            return val.strip()
+    return default
+
+
+def _bool(name: str, default: bool) -> bool:
+    val = _env(name)
+    if not val:
+        return default
+    return val.lower() in {"1", "true", "yes", "on"}
+
+
+def _float(name: str) -> float | None:
+    val = _env(name)
+    return float(val) if val else None
+
+
+def _printers(raw: str) -> dict[str, str]:
+    """Parse 'trident=http://trident.local:7125,delta=http://deltaflyer.local:7125'."""
+    printers: dict[str, str] = {}
+    for part in raw.split(","):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        name, url = part.split("=", 1)
+        printers[name.strip().lower()] = url.strip().rstrip("/")
+    return printers
+
+
+@dataclass
+class Settings:
+    token: str
+    host: str = "0.0.0.0"
+    port: int = 8765
+
+    name: str = "Vesper"
+    user_name: str = ""
+    call_me: str = ""
+    timezone: str = "America/Los_Angeles"
+    units: str = "imperial"  # or "metric"
+
+    model: str = "haiku"
+    effort: str = "low"
+    max_turns: int = 10
+    max_usd_per_request: float | None = 0.25
+    session_timeout_min: float = 10.0
+    web_search: bool = True
+
+    home_lat: float | None = None
+    home_lon: float | None = None
+    home_label: str = "home"
+
+    printers: dict[str, str] = field(default_factory=dict)
+    moonraker_api_key: str = ""
+
+    data_dir: Path = Path.home() / ".vesper"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        load_dotenv(PROJECT_DIR / ".env")
+        token = _env("TOKEN")
+        if len(token) < 24:
+            raise SystemExit(
+                "VESPER_TOKEN is missing or too short (need 24+ characters). "
+                "install.sh generates one in .env for you."
+            )
+        budget = _float("MAX_USD_PER_REQUEST")
+        return cls(
+            token=token,
+            host=_env("HOST", "0.0.0.0"),
+            port=int(_env("PORT", "8765")),
+            name=_env("NAME", "Vesper"),
+            user_name=_env("USER_NAME", ""),
+            call_me=_env("CALL_ME"),
+            timezone=_env("TIMEZONE", "America/Los_Angeles"),
+            units=_env("UNITS", "imperial").lower(),
+            model=_env("MODEL", "haiku"),
+            effort=_env("EFFORT", "low"),
+            max_turns=int(_env("MAX_TURNS", "10")),
+            max_usd_per_request=budget if budget is not None else 0.25,
+            session_timeout_min=float(_env("SESSION_TIMEOUT_MIN", "10")),
+            web_search=_bool("WEB_SEARCH", True),
+            home_lat=_float("HOME_LAT"),
+            home_lon=_float("HOME_LON"),
+            home_label=_env("HOME_LABEL", "home"),
+            printers=_printers(_env("PRINTERS", "")),
+            moonraker_api_key=_env("MOONRAKER_API_KEY", ""),
+            data_dir=Path(_env("DATA_DIR", str(Path.home() / ".vesper"))).expanduser(),
+        )

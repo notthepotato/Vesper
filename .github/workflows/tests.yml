@@ -1,0 +1,26 @@
+name: Tests
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]   # 3.11 = Raspberry Pi OS Bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
+      - name: Offline smoke test (Claude and the internet are faked)
+        run: python tests/smoke_test.py
+      - name: Shell scripts parse
+        run: bash -n install.sh && bash -n login.sh

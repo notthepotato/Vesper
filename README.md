@@ -1,0 +1,157 @@
+# VESPER
+
+A personal AI assistant with Claude as the brain. It runs on a Raspberry Pi 5 (my cyberdeck) and you can reach it from your iPhone anywhere, or chat with it right on the deck's screen.
+
+Formerly "Jarvis, phase 1". Old `JARVIS_*` settings in `.env` still work.
+
+**How it works:** "Hey Siri, Vesper" → your iPhone listens → sends the text to the deck → Claude (on your Pro plan, through the Agent SDK) thinks and uses tools → the deck answers → your iPhone speaks the reply. On the deck itself, the **VESPER** page in [CYBERDECK](https://github.com/notthepotato/Mini-Cyberdeck) is a chat screen that talks to the same brain.
+
+What VESPER can do right now:
+- Talk, answer questions, keep a conversation going (follow-ups within 10 minutes keep context)
+- Search the web for current information
+- Weather, at home or anywhere ("what's it like in Tokyo?")
+- Your Klipper printers' status: state, progress, time left, temperatures ("how's the Trident doing?")
+- Long-term notes: "remember the Trident has the 0.6 nozzle on now", "forget note 3"
+
+What it **can't** do: run shell commands, read or write files, or touch anything not listed above. That's deliberate. Every new power is a tool you add on purpose (see "Adding a tool").
+
+---
+
+## Install on the cyberdeck (easiest)
+
+If you run [Mini-Cyberdeck](https://github.com/notthepotato/Mini-Cyberdeck), you don't need the steps below:
+
+```bash
+cd ~/Mini-Cyberdeck/UI      # wherever your copy is
+git pull
+bash install-vesper.sh
+```
+
+It clones this repo to `~/VESPER`, runs the installer, logs you in to Claude, starts the service and adds the **VESPER** page to CYBERDECK (press `0`). Run it again any time to update VESPER.
+
+## Install by hand
+
+### 1. Set up the Pi
+
+1. Use **64-bit Raspberry Pi OS** (Lite is fine). The Agent SDK has no 32-bit ARM build.
+2. Get the code and run the installer:
+   ```bash
+   git clone https://github.com/notthepotato/VESPER ~/VESPER
+   cd ~/VESPER
+   bash install.sh
+   ```
+
+### 2. Log in with your Claude Pro account
+
+```bash
+bash login.sh
+```
+It runs `claude setup-token`, which gives you a link to approve in a browser. If the Pi can't open one, open the link on your phone or PC. Then paste the token it prints, and `login.sh` saves it in `.env` for you.
+
+VESPER's usage counts toward your **normal Pro usage limits**, the same limits your Claude chats and Claude Code use. There's nothing to claim or turn on. `haiku` (the default model here) is the lightest on those limits.
+
+> Don't set `ANTHROPIC_API_KEY` on the Pi. If it's set, it overrides your Pro login and bills that API key instead.
+
+### 3. Configure
+
+Edit `.env` (`nano .env`). The important bits:
+- `VESPER_HOST`: `127.0.0.1` if only the deck's own screen should reach it, `0.0.0.0` if your phone should too (over Tailscale)
+- `VESPER_PRINTERS`: the address you use for Fluidd on each printer, with Moonraker's port `7125`, e.g. `trident=http://192.168.1.50:7125`
+- `VESPER_HOME_LAT` / `VESPER_HOME_LON`: preset to Las Vegas, so change them if that's wrong
+- `VESPER_CALL_ME`: what it calls you now and then ("boss", your name, whatever). Empty means nothing.
+
+### 4. Test, then start it
+
+```bash
+.venv/bin/python -m vesper.cli "what's the weather?"
+.venv/bin/python -m vesper.cli            # chat mode
+```
+When that works:
+```bash
+sudo systemctl enable --now vesper    # runs now and on every boot
+journalctl -u vesper -f               # live logs
+```
+
+## Reach it from anywhere with Tailscale
+
+Tailscale puts your phone and the deck on a private network, so VESPER works on cellular without opening anything on your router. **Don't port-forward 8765.** Set `VESPER_HOST=0.0.0.0` in `.env` for this.
+
+On the deck:
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+tailscale status      # note the deck's name, e.g. cyberdeck
+```
+On the iPhone: install the Tailscale app and sign in with the same account. Check from Safari that `http://cyberdeck:8765/health` shows `{"ok":true,...}`.
+
+## Make the iPhone Shortcut
+
+Get your password from the deck first: `grep VESPER_TOKEN ~/VESPER/.env`
+
+In the **Shortcuts** app, tap **+** and name the shortcut **Vesper**. Add these actions:
+
+1. **Dictate Text**: set *Stop Listening* to **After Pause**.
+2. **Get Contents of URL**
+   - URL: `http://cyberdeck:8765/ask?format=text` (use your deck's Tailscale name)
+   - Tap the arrow: **Method** POST
+   - **Headers**: add `Authorization` with value `Bearer YOUR_VESPER_TOKEN`
+   - **Request Body**: JSON, add a Text field named `text` and set its value to the **Dictated Text** variable
+3. **Speak Text**: input is **Contents of URL**. Tap the arrow to choose a voice. Download better ones in Settings → Accessibility → Spoken Content → Voices.
+
+Then:
+- Say **"Hey Siri, Vesper"**. This works with AirPods and in CarPlay too.
+- If your iPhone has an Action Button: Settings → Action Button → Shortcut → Vesper.
+- The first run asks permission to connect to your deck. Tap **Always Allow**.
+- To start a fresh conversation, use the URL `.../ask?format=text&new=1`, or just wait 10 minutes.
+
+---
+
+## API
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Is it up? No password needed |
+| `POST /ask` | Body `{"text": "...", "new_conversation": false}` → `{"reply": "...", ...}`. Add `?format=text` for plain text |
+| `GET /status` | Name, model, whether a conversation is open, last reply's time and cost (the CYBERDECK page uses this) |
+| `POST /reset` | Start a new conversation |
+
+Everything but `/health` needs the header `Authorization: Bearer <VESPER_TOKEN>`.
+
+Quick test from another computer on your Tailscale network:
+```bash
+curl -s -X POST http://cyberdeck:8765/ask?format=text \
+  -H "Authorization: Bearer YOUR_VESPER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"how are my printers doing?"}'
+```
+
+## Adding a tool
+
+Tools live in `vesper/tools.py`. Write one, add it to the list at the bottom of `build_tools()`, and restart (`sudo systemctl restart vesper`). VESPER allows it automatically.
+
+```python
+@tool("coin_flip", "Flip a coin.", {})
+async def coin_flip(args):
+    import random
+    return text(random.choice(["Heads.", "Tails."]))
+```
+Make the description clear, because that's how Claude decides when to use the tool. For anything that changes or deletes something (pausing a print, sending a message), make the tool ask for confirmation before it acts.
+
+## Tests
+
+```bash
+.venv/bin/python tests/smoke_test.py
+```
+Offline: checks the tools, the brain wiring and the HTTP API with Claude and the internet faked out. GitHub Actions runs it on every push.
+
+## Troubleshooting
+
+- **"Sorry, I couldn't reach my brain just now"**: check `journalctl -u vesper -n 50`. Usually the Claude token is missing or expired, so run `bash login.sh` again.
+- **Printer says "unreachable"**: from the deck, run `curl http://trident.local:7125/server/info`. A 401 error means Moonraker doesn't trust the deck. Add its IP (or your LAN range) under `trusted_clients` in `[authorization]` in `moonraker.conf`, or set `VESPER_MOONRAKER_API_KEY`.
+- **Slow replies**: the first request starts Claude Code in the background, which takes a couple of seconds. `VESPER_MODEL=haiku` with `VESPER_EFFORT=low` is the fastest setup.
+- **Weather says the home location isn't set**: fill in `VESPER_HOME_LAT` / `VESPER_HOME_LON`.
+
+## Next phases
+
+- **Phase 2:** more tools (PC control agent, calendar, timers with phone notifications via ntfy), plus confirmations for risky actions
+- **Phase 3:** voice on the deck itself: wake word (openWakeWord), speech-to-text (faster-whisper), Piper voice, USB speakerphone, presence sensing with an RD-03D radar
