@@ -13,6 +13,8 @@ What VESPER can do right now:
 - Your Klipper printers' status: state, progress, time left, temperatures ("how's the Trident doing?")
 - Long-term notes: "remember the Trident has the 0.6 nozzle on now", "forget note 3"
 
+Most questions never touch your Claude plan: VESPER answers them on the deck with a local model, and only calls Claude when it has to (see "On-device brain").
+
 What it **can't** do: run shell commands, read or write files, or touch anything not listed above. That's deliberate. Every new power is a tool you add on purpose (see "Adding a tool").
 
 ---
@@ -27,7 +29,7 @@ git pull
 bash install-vesper.sh
 ```
 
-It clones this repo to `~/Vesper`, runs the installer, logs you in to Claude, starts the service and adds the **VESPER** page to CYBERDECK (press `0`). Run it again any time to update VESPER.
+It clones this repo to `~/Vesper`, runs the installer, logs you in to Claude, offers to set up the on-device brain, starts the service and adds the **VESPER** page to CYBERDECK (press `0`). Run it again any time to update VESPER.
 
 ## Install by hand
 
@@ -72,6 +74,28 @@ sudo systemctl enable --now vesper    # runs now and on every boot
 journalctl -u vesper -f               # live logs
 ```
 
+## On-device brain (no Claude usage)
+
+```bash
+bash local.sh          # 8 GB+ RAM -> 4B model, 4 GB -> 2B, less -> 0.8B
+bash local.sh 2B       # or pick a size yourself: 0.8B, 2B or 4B
+```
+
+This installs [Ollama](https://ollama.com) and downloads an abliterated Qwen3.5 (`huihui_ai/qwen3.5-abliterated`), a small open model with its refusals removed that can call VESPER's tools. Then every question goes to the cheapest thing that can answer it:
+
+| Who answers | What | Costs |
+|---|---|---|
+| **instant** (plain code) | the time and date, "remember that ...", "what do you remember", "forget note 2" | nothing, instant |
+| **on-device** (the local model) | chat, weather, printer status, everyday questions | nothing, a few seconds on a Pi 5 |
+| **Claude** | anything that needs the web ("latest", "news", "search", "price of"), questions the local model hands over, "ask Claude ...", or when Ollama is down | your Pro usage |
+
+`VESPER_BRAIN` in `.env` picks the policy: `auto` (the table above), `local` (never Claude: fully offline and zero plan usage) or `claude` (Claude for everything). Restart after changing it: `sudo systemctl restart vesper`. The CYBERDECK page shows which one answered each message.
+
+Notes for the Pi:
+- The 4B model needs about 3.5 GB of RAM and generates roughly 5 words a second on a Pi 5; the 2B is about twice as fast and a bit less smart. The model stays loaded (`VESPER_LOCAL_KEEP_ALIVE`, default 24 h) and VESPER warms it up at start, so only the very first answer after boot is slow.
+- Long runs make the Pi work hard: expect the fan to spin up and the battery to drain faster while it's answering.
+- Abliterated means the model's safety refusals were removed by its publisher. It only has VESPER's tools (weather, printers, notes), and it's for your own use.
+
 ## Reach it from anywhere with Tailscale
 
 Tailscale puts your phone and the deck on a private network, so VESPER works on cellular without opening anything on your router. **Don't port-forward 8765.** Set `VESPER_HOST=0.0.0.0` in `.env` for this.
@@ -111,8 +135,8 @@ Then:
 | Endpoint | What it does |
 |---|---|
 | `GET /health` | Is it up? No password needed |
-| `POST /ask` | Body `{"text": "...", "new_conversation": false}` → `{"reply": "...", ...}`. Add `?format=text` for plain text |
-| `GET /status` | Name, model, whether a conversation is open, last reply's time and cost (the CYBERDECK page uses this) |
+| `POST /ask` | Body `{"text": "...", "new_conversation": false}` → `{"reply": "...", "brain": "instant\|local\|claude", ...}`. Add `?format=text` for plain text |
+| `GET /status` | Name, brain mode, local model state, who answered how often, whether a conversation is open, last reply's time and cost (the CYBERDECK page uses this) |
 | `POST /reset` | Start a new conversation |
 
 Everything but `/health` needs the header `Authorization: Bearer <VESPER_TOKEN>`.
@@ -140,9 +164,10 @@ Make the description clear, because that's how Claude decides when to use the to
 ## Tests
 
 ```bash
-.venv/bin/python tests/smoke_test.py
+.venv/bin/python tests/smoke_test.py     # tools, Claude wiring, HTTP API
+.venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, with a fake Ollama
 ```
-Offline: checks the tools, the brain wiring and the HTTP API with Claude and the internet faked out. GitHub Actions runs it on every push.
+Both run offline with Claude, Ollama and the internet faked out. GitHub Actions runs them on every push.
 
 ## Troubleshooting
 
@@ -150,6 +175,8 @@ Offline: checks the tools, the brain wiring and the HTTP API with Claude and the
 - **Printer says "unreachable"**: from the deck, run `curl http://trident.local:7125/server/info`. A 401 error means Moonraker doesn't trust the deck. Add its IP (or your LAN range) under `trusted_clients` in `[authorization]` in `moonraker.conf`, or set `VESPER_MOONRAKER_API_KEY`.
 - **Slow replies**: the first request starts Claude Code in the background, which takes a couple of seconds. `VESPER_MODEL=haiku` with `VESPER_EFFORT=low` is the fastest setup.
 - **Weather says the home location isn't set**: fill in `VESPER_HOME_LAT` / `VESPER_HOME_LON`.
+- **Everything goes to Claude even with a local model**: check `systemctl status ollama` and `ollama list` (the model from `VESPER_LOCAL_MODEL` must be there). The CYBERDECK page and `/status` show the local model's state.
+- **The local model is too slow**: `bash local.sh 2B` for the smaller one.
 
 ## Next phases
 

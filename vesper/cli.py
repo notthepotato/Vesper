@@ -8,19 +8,20 @@ import asyncio
 import logging
 import sys
 
-from .brain import Brain
+from .router import Router
 from .config import Settings
 
 
 async def run() -> None:
     logging.basicConfig(level=logging.WARNING)
-    brain = Brain(Settings.from_env())
+    brain = Router(Settings.from_env())
 
     async def one(text: str) -> None:
         r = await brain.ask(text)
         cost = f", ${r.cost_usd:.4f}" if r.cost_usd is not None else ""
+        why = f" ({r.routed})" if r.routed else ""
         print(f"{brain.s.name}: {r.reply}")
-        print(f"   ({r.seconds:.1f}s{cost}{', error: ' + r.error if r.error else ''})")
+        print(f"   [{r.brain}{why}, {r.seconds:.1f}s{cost}{', error: ' + r.error if r.error else ''}]")
 
     if len(sys.argv) > 1:
         await one(" ".join(sys.argv[1:]))

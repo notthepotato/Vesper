@@ -22,5 +22,7 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Offline smoke test (Claude and the internet are faked)
         run: python tests/smoke_test.py
+      - name: Router test (instant / local model / Claude, with a fake Ollama)
+        run: python tests/router_test.py
       - name: Shell scripts parse
-        run: bash -n install.sh && bash -n login.sh
+        run: bash -n install.sh && bash -n login.sh && bash -n local.sh

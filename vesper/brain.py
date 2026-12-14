@@ -59,10 +59,12 @@ class Reply:
     cost_usd: float | None
     seconds: float
     error: str | None = None
+    brain: str = "claude"  # who answered: instant, local or claude
+    routed: str | None = None  # why it went to Claude, when the router sent it there
 
 
 class Brain:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, warn_login: bool = True):
         self.s = settings
         self.s.data_dir.mkdir(parents=True, exist_ok=True)
         # Empty folder the agent runs in, so it never sees your project files or a stray CLAUDE.md.
@@ -87,7 +89,7 @@ class Brain:
                 "ANTHROPIC_API_KEY is set, so requests will be billed to that API key, "
                 "not your Pro plan. Unset it to use your plan."
             )
-        if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        if warn_login and not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
             log.warning(
                 "CLAUDE_CODE_OAUTH_TOKEN isn't set. Run `bash login.sh` to log in with your Claude plan "
                 "(unless you logged in another way)."
@@ -158,12 +160,12 @@ class Brain:
             "web_search": self.s.web_search,
         }
 
-    async def ask(self, user_text: str, new_conversation: bool = False) -> Reply:
+    async def ask(self, user_text: str, new_conversation: bool = False, context: str = "") -> Reply:
         async with self._lock:
             start = time.monotonic()
             expired = start - self._last_activity > self.s.session_timeout_min * 60
             resume = None if (new_conversation or expired) else self._session_id
-            prompt = f"[{self._now()}] {user_text.strip()}"
+            prompt = f"[{self._now()}] {context}{user_text.strip()}"
 
             texts: list[str] = []
             result: ResultMessage | None = None

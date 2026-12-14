@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hmac
+import inspect
 import json
 import logging
 from dataclasses import asdict
@@ -12,7 +15,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
-from .brain import Brain
 from .config import Settings
 
 log = logging.getLogger("vesper.server")
@@ -20,7 +22,9 @@ log = logging.getLogger("vesper.server")
 MAX_TEXT_CHARS = 4000
 
 
-def create_app(settings: Settings, brain: Brain) -> Starlette:
+def create_app(settings: Settings, brain) -> Starlette:
+    """brain: a Router (normal) or a bare Brain; both have ask(), reset() and status()."""
+
     def authorized(request: Request) -> bool:
         header = request.headers.get("authorization", "")
         supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
@@ -60,7 +64,10 @@ def create_app(settings: Settings, brain: Brain) -> Starlette:
     async def status(request: Request) -> Response:
         if not authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
-        return JSONResponse(brain.status())
+        st = brain.status()
+        if inspect.isawaitable(st):
+            st = await st
+        return JSONResponse(st)
 
     async def reset(request: Request) -> Response:
         if not authorized(request):
@@ -68,7 +75,16 @@ def create_app(settings: Settings, brain: Brain) -> Starlette:
         await brain.reset()
         return JSONResponse({"ok": True})
 
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        # load the local model in the background so the first question doesn't wait for it
+        task = asyncio.create_task(brain.warm()) if hasattr(brain, "warm") else None
+        yield
+        if task and not task.done():
+            task.cancel()
+
     return Starlette(
+        lifespan=lifespan,
         routes=[
             Route("/health", health, methods=["GET"]),
             Route("/ask", ask, methods=["POST"]),

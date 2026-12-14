@@ -50,6 +50,14 @@ def _float(name: str) -> float | None:
     return float(val) if val else None
 
 
+def _brain(mode: str, local_model: str) -> str:
+    if mode in {"auto", "local", "claude"}:
+        if mode != "claude" and not local_model:
+            return "claude"  # nothing local to run
+        return mode
+    return "auto" if local_model else "claude"
+
+
 def _printers(raw: str) -> dict[str, str]:
     """Parse 'trident=http://trident.local:7125,delta=http://deltaflyer.local:7125'."""
     printers: dict[str, str] = {}
@@ -88,6 +96,14 @@ class Settings:
     printers: dict[str, str] = field(default_factory=dict)
     moonraker_api_key: str = ""
 
+    # Which brain answers: "auto" (instant answers, then the local model, Claude only when needed),
+    # "local" (never Claude), or "claude" (always Claude). Empty = auto if a local model is set, else claude.
+    brain: str = "claude"
+    local_model: str = ""
+    ollama_url: str = "http://127.0.0.1:11434"
+    local_timeout: float = 120.0
+    local_keep_alive: str = "24h"
+
     data_dir: Path = Path.home() / ".vesper"
 
     @classmethod
@@ -121,4 +137,9 @@ class Settings:
             printers=_printers(_env("PRINTERS", "")),
             moonraker_api_key=_env("MOONRAKER_API_KEY", ""),
             data_dir=Path(_env("DATA_DIR", str(Path.home() / ".vesper"))).expanduser(),
+            brain=_brain(_env("BRAIN").lower(), _env("LOCAL_MODEL")),
+            local_model=_env("LOCAL_MODEL"),
+            ollama_url=_env("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/"),
+            local_timeout=float(_env("LOCAL_TIMEOUT", "120")),
+            local_keep_alive=_env("LOCAL_KEEP_ALIVE", "24h"),
         )
