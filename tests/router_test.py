@@ -51,9 +51,15 @@ def check(cond, label):
 CLAUDE = []
 
 
+CLAUDE_FAIL = {"on": False}
+
+
 async def fake_query(prompt, options):
     CLAUDE.append((prompt, options))
     n = len(CLAUDE)
+    if CLAUDE_FAIL["on"]:
+        from claude_agent_sdk import ClaudeSDKError
+        raise ClaudeSDKError("Authentication error: not logged in")
     yield AssistantMessage(content=[TextBlock(text=f"Claude answer {n}.")], model="haiku")
     yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
                         session_id=f"c{n}", total_cost_usd=0.002, result=f"Claude answer {n}.")
@@ -93,6 +99,10 @@ def ollama_chat(body):
     if "quantum" in user:
         return call("ask_claude", {"why": "hard physics"})
     if "pass" in user:
+        if "tools" in body and not any(t["function"]["name"] == "ask_claude" for t in body["tools"]):
+            return say("Best guess from memory: probably fine.")
+        if "can't be reached" in body["messages"][0]["content"]:
+            return say("Best guess from memory: probably fine.")
         return say("ESCALATE")
     if "think" in user:
         return say("<think>hmm</think>Thought about it.")
@@ -174,6 +184,17 @@ async def test_auto():
     a = await r.ask("this is a pass")
     check(a.brain == "claude" and "passed" in a.routed, "ESCALATE reply goes to Claude")
     check("answered on-device" not in CLAUDE[-1][0], "context isn't repeated once Claude has seen it")
+
+    CLAUDE_FAIL["on"] = True
+    a = await r.ask("this is a pass too")
+    body = OLLAMA["bodies"][-1]
+    check(a.brain == "local" and a.reply.startswith("Best guess") and "Claude unavailable" in a.routed,
+          "Claude down -> the local model answers anyway")
+    check("ask_claude" not in {t["function"]["name"] for t in body["tools"]} and "can't be reached" in body["messages"][0]["content"],
+          "...without the hand-over tool, told Claude is away")
+    a = await r.ask("Ask Claude about tides")
+    check(a.brain == "local", "...even when you asked for Claude")
+    CLAUDE_FAIL["on"] = False
 
     n = len(OLLAMA["bodies"])
     a = await r.ask("search the latest Voron news")

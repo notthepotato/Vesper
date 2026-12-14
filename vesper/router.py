@@ -136,8 +136,18 @@ class Router:
         r = await self.claude.ask(text, new_conversation=fresh, context=self._context_for_claude())
         r.brain = "claude"
         r.seconds = round(time.monotonic() - start, 2)
-        r.new_conversation = new or r.new_conversation
+        r.new_conversation = new  # the conversation, not just Claude's side of it
         r.routed = note
+        if r.error and self.local and self.local.up is not False and not (note or "").startswith("local model down"):
+            # Claude failed (offline, logged out, limit hit): let the local model answer as best it can
+            try:
+                res = await self.local.chat(f"[{self._stamp()}] {text}", allow_escalate=False)
+            except LocalError:
+                return r
+            if res.reply:
+                fallback = self._plain(res.reply, "local", start, new)
+                fallback.routed = f"Claude unavailable ({r.error})"
+                return fallback
         return r
 
     # ---- public ------------------------------------------------------------------

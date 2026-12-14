@@ -40,6 +40,12 @@ You cannot browse the web. Call ask_claude, a much smarter assistant that can se
 question needs current or recent information, real research, careful writing, tricky math or code, or \
 anything you don't confidently know. Never make facts up."""
 
+CLAUDE_DOWN_RULES = """\
+Use the weather tool for weather and the printer_status tool for the 3D printers ({printers}); never \
+guess live data. Claude, the smarter assistant, can't be reached right now and you cannot browse the \
+web, so answer as well as you can from what you know, and say briefly when you're unsure or when it \
+needs the internet. Never make facts up."""
+
 NO_TOOL_RULES = f"""\
 You have no tools and cannot browse the web. If the question needs live data (weather, printers, news, \
 prices), research, or anything you don't confidently know, reply with only the word {ESCALATE_WORD}. \
@@ -117,12 +123,14 @@ class LocalBrain:
             return self._client_factory()
         return httpx.AsyncClient(timeout=httpx.Timeout(self.s.local_timeout, connect=3.0))
 
-    def _system(self) -> str:
-        rules = (
-            TOOL_RULES.format(printers=", ".join(self.s.printers) or "none set up")
-            if self.native_tools
-            else NO_TOOL_RULES
-        )
+    def _system(self, allow_escalate: bool = True) -> str:
+        printers = ", ".join(self.s.printers) or "none set up"
+        if not allow_escalate:
+            rules = CLAUDE_DOWN_RULES.format(printers=printers)
+        elif self.native_tools:
+            rules = TOOL_RULES.format(printers=printers)
+        else:
+            rules = NO_TOOL_RULES
         return LOCAL_PROMPT.format(
             name=self.s.name,
             for_user=f" for {self.s.user_name}" if self.s.user_name else "",
@@ -140,7 +148,9 @@ class LocalBrain:
         self.history = self.history[-HISTORY_MESSAGES:]
 
     # ---- Ollama -----------------------------------------------------------------
-    async def _call(self, messages: list[dict[str, Any]], max_tokens: int | None = None) -> dict[str, Any]:
+    async def _call(
+        self, messages: list[dict[str, Any]], max_tokens: int | None = None, allow_escalate: bool = True
+    ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": self.s.local_model,
             "messages": messages,
@@ -152,7 +162,7 @@ class LocalBrain:
         if max_tokens:
             body["options"]["num_predict"] = max_tokens
         if self.native_tools:
-            body["tools"] = self.tool_defs
+            body["tools"] = self.tool_defs if allow_escalate else self.tool_defs[:-1]  # last = ask_claude
         url = self.s.ollama_url + "/api/chat"
         for _ in range(3):
             try:
@@ -178,7 +188,7 @@ class LocalBrain:
                 log.warning("%s can't do tool calls; using the no-tools prompt instead", self.s.local_model)
                 self.native_tools = False
                 body.pop("tools", None)
-                messages[0] = {"role": "system", "content": self._system()}
+                messages[0] = {"role": "system", "content": self._system(allow_escalate)}
                 continue
             self.up = True
             if r.status_code == 404:
@@ -222,18 +232,19 @@ class LocalBrain:
             log.warning("local model warm-up failed: %s", e)
 
     # ---- one question ------------------------------------------------------------
-    async def chat(self, user_content: str) -> LocalResult:
+    async def chat(self, user_content: str, allow_escalate: bool = True) -> LocalResult:
+        """One question. allow_escalate=False when Claude is unreachable: answer regardless."""
         start = time.monotonic()
-        messages: list[dict[str, Any]] = [{"role": "system", "content": self._system()}]
+        messages: list[dict[str, Any]] = [{"role": "system", "content": self._system(allow_escalate)}]
         messages += self.history + [{"role": "user", "content": user_content}]
 
         for _ in range(MAX_TOOL_ROUNDS):
-            data = await self._call(messages)
+            data = await self._call(messages, allow_escalate=allow_escalate)
             msg = data.get("message") or {}
             calls = msg.get("tool_calls") or []
             if not calls:
                 reply = _THINK.sub("", msg.get("content") or "").strip()
-                if not reply or reply.upper().rstrip(".!").startswith(ESCALATE_WORD):
+                if not reply or (allow_escalate and reply.upper().rstrip(".!").startswith(ESCALATE_WORD)):
                     return LocalResult(escalate=True, reason="model passed", seconds=time.monotonic() - start)
                 return LocalResult(reply=reply, seconds=time.monotonic() - start)
 
@@ -247,7 +258,7 @@ class LocalBrain:
                         args = json.loads(args)
                     except json.JSONDecodeError:
                         args = {}
-                if name == "ask_claude":
+                if name == "ask_claude" and allow_escalate:
                     why = str(args.get("why") or "").strip()
                     return LocalResult(escalate=True, reason=why or "asked for Claude", seconds=time.monotonic() - start)
                 tool = self.tools.get(name)
