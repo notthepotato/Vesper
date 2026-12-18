@@ -182,3 +182,7 @@ Both run offline with Claude, Ollama and the internet faked out. GitHub Actions 
 
 - **Phase 2:** more tools (PC control agent, calendar, timers with phone notifications via ntfy), plus confirmations for risky actions
 - **Phase 3:** voice on the deck itself: wake word (openWakeWord), speech-to-text (faster-whisper), Piper voice, USB speakerphone, presence sensing with an RD-03D radar
+
+## License
+
+MIT, see [LICENSE](LICENSE). The Claude Agent SDK, Ollama and the local model are downloaded at install time and keep their own licenses.
