@@ -70,6 +70,7 @@ brain_mod.query = fake_query
 # ---------------------------------------------------------------- fake Ollama + weather
 
 OLLAMA = {"bodies": [], "down": False, "no_tools": False}
+PRINTER = {"state": "printing", "posts": []}
 
 
 def last_user(body):
@@ -119,6 +120,12 @@ def handler(request: httpx.Request) -> httpx.Response:
                                                          "model": "huihui_ai/qwen3.5-abliterated:4B"}]})
         if url.endswith("/api/chat"):
             return ollama_chat(json.loads(request.content))
+    if "trident.test" in url:
+        if request.method == "POST":
+            PRINTER["posts"].append(url)
+            return httpx.Response(200, json={"result": "ok"})
+        return httpx.Response(200, json={"result": {"status": {"print_stats": {
+            "state": PRINTER["state"], "filename": "benchy.gcode"}}}})
     if "geocoding-api.open-meteo.com" in url:
         return httpx.Response(200, json={"results": [{"name": "Tokyo", "latitude": 35.7, "longitude": 139.7}]})
     if "api.open-meteo.com" in url:
@@ -163,7 +170,10 @@ async def test_auto():
     check(a.brain == "local" and a.reply.startswith("Evening"), "small talk stays local")
     check(body["think"] is False and body["keep_alive"] == "24h" and body["stream"] is False, "no thinking, kept loaded")
     names = {t["function"]["name"] for t in body["tools"]}
-    check(names == {"remember", "forget", "weather", "printer_status", "ask_claude"}, "local model gets the tools")
+    check(names == {"remember", "forget", "weather", "printer_status", "printer_action", "calculate", "deck_status",
+                    "world_time", "wiki_lookup", "set_reminder", "list_reminders", "cancel_reminder", "ask_claude"},
+          "local model gets the tools")
+    check("calculate for every bit of arithmetic" in body["messages"][0]["content"], "...and is told to use the calculator")
     check("0.6 nozzle" in body["messages"][0]["content"], "saved notes are in the local prompt")
     check(any("remember that the Trident" in m["content"] for m in body["messages"][1:-1]),
           "earlier exchanges are in the local history")
@@ -224,6 +234,49 @@ async def test_auto():
     check(r.local.history[-2]["content"].endswith("explain quantum again"), "reset clears the local history")
 
 
+async def test_reminders_and_cancel():
+    print("reminders / cancelling a print")
+    r = router()
+    n = len(OLLAMA["bodies"])
+    a = await r.ask("remind me in 20 minutes to check the print")
+    check(a.brain == "instant" and a.reply.startswith("Reminder set in 20 min (") and "check the print" in a.reply,
+          "'remind me in 20 minutes to ...' is instant")
+    a = await r.ask("remind me to take the pizza out in 1h30m")
+    check(a.brain == "instant" and "take the pizza out" in a.reply and abs(r.alerts.reminders[-1].due - r.alerts.reminders[0].due - 70 * 60) < 5,
+          "'remind me to ... in 1h30m'")
+    a = await r.ask("remind me at 5pm to call mom")
+    check(a.brain == "instant" and "call mom" in a.reply, "'remind me at 5pm to ...'")
+    a = await r.ask("what are my reminders")
+    check(a.brain == "instant" and a.reply.count("Reminder ") == 3, "listing reminders is instant")
+    a = await r.ask("cancel reminder 2")
+    check(a.brain == "instant" and a.reply == "Cancelled reminder 2." and len(r.alerts.reminders) == 2, "cancel reminder 2")
+    check(len(OLLAMA["bodies"]) == n, "none of that touched the model")
+    a = await r.ask("remind me sometime to stretch")
+    check(a.brain == "local", "a reminder without a time goes to the model")
+
+    posts = len(PRINTER["posts"])
+    a = await r.ask("cancel the print on the trident")
+    check(a.brain == "instant" and a.reply.startswith("Cancel trident's print benchy.gcode?") and len(PRINTER["posts"]) == posts,
+          "cancelling a print asks first")
+    a = await r.ask("yes, cancel it")
+    check(a.reply == "trident: print cancelled." and PRINTER["posts"][-1].endswith("/printer/print/cancel"),
+          "...and cancels after a yes")
+    await r.ask("cancel the print")
+    await r.ask("hello there")
+    a = await r.ask("yes")
+    check(len(PRINTER["posts"]) == posts + 1 and a.brain == "local", "anything else in between drops the pending cancel")
+    await r.ask("cancel the print")
+    r._pending_cancel = (r._pending_cancel[0], r._pending_cancel[1], 0.0)   # the minute ran out
+    a = await r.ask("yes")
+    check("more than a minute" in a.reply and len(PRINTER["posts"]) == posts + 1, "a late yes doesn't cancel")
+    PRINTER["state"] = "standby"
+    a = await r.ask("cancel the print")
+    check("Nothing is printing" in a.reply, "nothing printing, nothing to cancel")
+    PRINTER["state"] = "printing"
+    st = await r.status()
+    check(st["alerts"]["reminders"] == 2 and st["alerts"]["push"] is False, "status reports reminders")
+
+
 async def test_local_only():
     print("local only")
     r = router("local")
@@ -273,12 +326,24 @@ def test_server():
         check(j["brain"] == "local" and j["reply"].startswith("Evening"), "/ask reports which brain answered")
         st = client.get("/status", headers=auth).json()
         check(st["brain_mode"] == "auto" and st["local_model"].endswith(":4B") and st["local_up"], "/status covers the local model")
+        check(client.get("/events").status_code == 401, "/events needs the token")
+        import time as _t
+        r.alerts.add(_t.time() - 1, "stand up")
+        for _ in range(50):                      # the alerts loop runs in the server
+            ev = client.get("/events?after=0", headers=auth).json()
+            if ev["events"]:
+                break
+            _t.sleep(0.1)
+        check(ev["events"] and ev["events"][-1]["text"] == "Reminder: stand up" and ev["last"] == ev["events"][-1]["id"],
+              "the server fires reminders and /events returns them")
+        check(client.get(f"/events?after={ev['last']}", headers=auth).json()["events"] == [], "/events?after= skips old ones")
     check(any("warm-up" in last_user(b) and b["options"].get("num_predict") == 1 for b in OLLAMA["bodies"]),
           "the server warms the model up at start")
 
 
 async def main():
     await test_auto()
+    await test_reminders_and_cancel()
     await test_local_only()
     await test_claude_only_and_fallbacks()
 

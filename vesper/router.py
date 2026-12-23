@@ -1,6 +1,7 @@
 """Decides who answers, cheapest first:
 
-  instant  plain code: the time and date, listing / saving / deleting notes. No model at all.
+  instant  plain code: the time and date, notes, reminders, and cancelling a print (after you confirm).
+           No model at all.
   local    the on-device model (Ollama): chat, weather, printers, everyday questions. Free.
   claude   Claude on your Pro plan: anything that needs the web, research or real smarts, when you say
            "ask Claude ...", or when the local model hands over or isn't available.
@@ -21,10 +22,11 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from .alerts import Alerts, fetch_printer
 from .brain import Brain, Reply
 from .config import Settings
 from .local import LocalBrain, LocalError
-from .tools import build_tools
+from .tools import build_tools, describe_due, parse_clock, send_printer_command
 
 log = logging.getLogger("vesper.router")
 
@@ -47,15 +49,46 @@ LIST_NOTES = re.compile(
 REMEMBER = re.compile(r"^\s*(?:please\s+)?remember\s+(?:that\s+)?(.+?)\s*$", re.I | re.S)
 FORGET = re.compile(r"^\s*(?:please\s+)?(?:forget|delete)\s+note\s+(?:number\s+)?(\d+)[\s.!]*$", re.I)
 
+_DUR = r"\d+(?:\.\d+)?\s*(?:d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)(?![a-z])(?:\s*(?:and\s+)?\d+(?:\.\d+)?\s*(?:h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)(?![a-z]))*"
+_CLOCKTIME = r"\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?"
+REMIND_IN = re.compile(rf"^\s*(?:please\s+)?remind\s+me\s+in\s+(?P<dur>{_DUR})\s+(?:to|that|about)\s+(?P<what>.+?)\s*$", re.I | re.S)
+REMIND_IN_AFTER = re.compile(rf"^\s*(?:please\s+)?remind\s+me\s+(?:to|that|about)\s+(?P<what>.+?)\s+in\s+(?P<dur>{_DUR})[\s.!]*$", re.I | re.S)
+REMIND_AT = re.compile(rf"^\s*(?:please\s+)?remind\s+me\s+at\s+(?P<at>{_CLOCKTIME})\s+(?:to|that|about)\s+(?P<what>.+?)\s*$", re.I | re.S)
+REMIND_AT_AFTER = re.compile(rf"^\s*(?:please\s+)?remind\s+me\s+(?:to|that|about)\s+(?P<what>.+?)\s+at\s+(?P<at>{_CLOCKTIME})[\s.!]*$", re.I | re.S)
+LIST_REMINDERS = re.compile(
+    r"^\s*(?:what\s+are\s+my\s+reminders|(?:list|show)\s+(?:my\s+|the\s+)?reminders|any\s+reminders)\b[\s?.!]*$", re.I)
+CANCEL_REMINDER = re.compile(r"^\s*(?:cancel|delete|remove)\s+reminder\s+(?:number\s+)?(\d+)[\s.!]*$", re.I)
+CANCEL_PRINT = re.compile(
+    r"^\s*(?:please\s+)?(?:cancel|abort|kill)\s+(?:the\s+)?(?:(?P<a>[\w-]+?)(?:'s)?\s+)?print(?:ing|\s+job)?"
+    r"(?:\s+on\s+(?:the\s+)?(?P<b>[\w-]+))?[\s.!]*$", re.I)
+CONFIRM = re.compile(r"^\s*(?:yes|yeah|yep|yup|confirm|do\s+it)\b[\s,]*(?:cancel(?:\s+it)?|please|do\s+it)?[\s.!]*$", re.I)
+CONFIRM_WINDOW_S = 60.0
+
+_UNIT_S = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def parse_duration(text: str) -> float | None:
+    """'20 minutes', '1h30m', '2 hours and 15 min' -> seconds."""
+    total = 0.0
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)\s*([a-z]+)", text.lower()):
+        key = "m" if unit.startswith("mi") or unit == "m" else unit[0]
+        if key not in _UNIT_S:
+            return None
+        total += float(num) * _UNIT_S[key]
+    return total or None
+
 
 class Router:
     def __init__(self, settings: Settings, http_factory: Callable[[], httpx.AsyncClient] | None = None):
         self.s = settings
-        self.claude = Brain(settings, warn_login=settings.brain != "local")
+        self.alerts = Alerts(settings, http_factory)
+        self.claude = Brain(settings, warn_login=settings.brain != "local", alerts=self.alerts)
         self.memory = self.claude.memory
         self.local: LocalBrain | None = None
+        self._http_factory = http_factory
+        self._pending_cancel: tuple[str, str, float] | None = None   # printer, url, expiry (monotonic)
         if settings.brain != "claude":
-            tools = build_tools(settings, self.memory, client_factory=http_factory)
+            tools = build_tools(settings, self.memory, client_factory=http_factory, alerts=self.alerts)
             self.local = LocalBrain(settings, self.memory, tools, client_factory=http_factory)
         self._lock = asyncio.Lock()
         self._last_activity = 0.0
@@ -89,11 +122,89 @@ class Router:
         if m:
             removed = self.memory.remove(int(m.group(1)))
             return f"Done, note {removed.id} is gone." if removed else f"There's no note {m.group(1)}."
+        reminder = self._reminder(text)
+        if reminder is not None:
+            return reminder
         m = REMEMBER.match(text)
         if m and not text.rstrip().endswith("?") and len(m.group(1)) > 3:
             note = self.memory.add(m.group(1).rstrip("."))
             return f"Got it. Saved as note {note.id}."
         return None
+
+    def _reminder(self, text: str) -> str | None:
+        if LIST_REMINDERS.match(text):
+            rems = self.alerts.reminders
+            if not rems:
+                return "No reminders waiting."
+            return " ".join(f"Reminder {r.id} {describe_due(r.due, self.s.timezone)}: {r.text}." for r in rems)
+        m = CANCEL_REMINDER.match(text)
+        if m:
+            gone = self.alerts.cancel(int(m.group(1)))
+            return f"Cancelled reminder {gone.id}." if gone else f"There's no reminder {m.group(1)}."
+        due = what = None
+        m = REMIND_IN.match(text) or REMIND_IN_AFTER.match(text)
+        if m:
+            secs = parse_duration(m.group("dur"))
+            if secs and secs <= 60 * 86400:
+                due, what = time.time() + secs, m.group("what")
+        else:
+            m = REMIND_AT.match(text) or REMIND_AT_AFTER.match(text)
+            if m:
+                at = parse_clock(m.group("at"), self._now())
+                if at:
+                    due, what = at.timestamp(), m.group("what")
+        if due is None or not what:
+            return None
+        try:
+            rem = self.alerts.add(due, what.rstrip(".!"))
+        except ValueError as e:
+            return str(e).capitalize() + "."
+        push = " I'll ping your phone too." if self.s.ntfy_url else ""
+        return f"Reminder set {describe_due(rem.due, self.s.timezone)}: {rem.text}.{push}"
+
+    async def _print_cancel(self, text: str) -> str | None:
+        """Cancelling a print is never left to a model: you ask, VESPER checks, you confirm within a minute."""
+        pending, self._pending_cancel = self._pending_cancel, None
+        if pending and CONFIRM.match(text):
+            name, url, expiry = pending
+            if time.monotonic() > expiry:
+                return "That was more than a minute ago, so I didn't cancel anything. Ask again if you still want to."
+            async with self._client() as client:
+                _, msg = await send_printer_command(client, name, url, self.s.moonraker_api_key, "cancel")
+            return msg
+        m = CANCEL_PRINT.match(text)
+        if not m or not self.s.printers:
+            return None
+        wanted = (m.group("b") or m.group("a") or "").lower()
+        if wanted in {"the", "this", "my", "current", "3d"}:
+            wanted = ""
+        if wanted:
+            hits = {n: u for n, u in self.s.printers.items() if wanted in n or n in wanted}
+            if not hits:
+                return f"I don't know a printer called {wanted}. I know: {', '.join(self.s.printers)}."
+        else:
+            hits = dict(self.s.printers)
+        printing = {}
+        async with self._client() as client:
+            for name, url in hits.items():
+                try:
+                    st = await fetch_printer(client, url, self.s.moonraker_api_key)
+                except (httpx.HTTPError, KeyError, ValueError):
+                    continue
+                ps = st.get("print_stats", {})
+                if ps.get("state") in ("printing", "paused"):
+                    printing[name] = (url, ps.get("filename") or "")
+        if not printing:
+            return ("Nothing is printing on " + (wanted or "any of your printers") + ", so there's nothing to cancel.")
+        if len(printing) > 1:
+            return f"More than one is printing ({', '.join(printing)}). Say which one to cancel."
+        name, (url, fname) = next(iter(printing.items()))
+        self._pending_cancel = (name, url, time.monotonic() + CONFIRM_WINDOW_S)
+        what = f" {fname}" if fname else ""
+        return f"Cancel {name}'s print{what}? That can't be undone. Say yes within a minute to confirm."
+
+    def _client(self) -> httpx.AsyncClient:
+        return self._http_factory() if self._http_factory else httpx.AsyncClient(timeout=8.0)
 
     def _context_for_claude(self) -> str:
         if not self._since_claude:
@@ -182,7 +293,9 @@ class Router:
                                     "instant", start, new), text)
                 return self._finish(await self._claude(question, start, new, note="you asked for Claude"), text)
 
-            instant = self._instant(text)
+            instant = await self._print_cancel(text)
+            if instant is None:
+                instant = self._instant(text)
             if instant is not None:
                 return self._finish(self._plain(instant, "instant", start, new), text)
 
@@ -229,6 +342,7 @@ class Router:
                 "last_cost_usd": self.last_cost_usd,
                 "last_seconds": self.last_seconds,
                 "last_error": self.last_error,
+                "alerts": self.alerts.status(),
             }
         )
         idle = time.monotonic() - self._last_activity if self._last_activity else None

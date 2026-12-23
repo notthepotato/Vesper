@@ -10,12 +10,18 @@ What VESPER can do right now:
 - Talk, answer questions, keep a conversation going (follow-ups within 10 minutes keep context)
 - Search the web for current information
 - Weather, at home or anywhere ("what's it like in Tokyo?")
-- Your Klipper printers' status: state, progress, time left, temperatures ("how's the Trident doing?")
+- The time anywhere ("what time is it in London?")
+- Exact math, with SI prefixes and a parallel-resistor helper ("what's 4.7k in parallel with 10k?", "the resonant frequency of 10 µH and 100 nF")
+- Wikipedia lookups for stable facts ("who was Nikola Tesla?"), so everyday questions don't need Claude
+- How the deck is doing: temperature, memory, disk, Wi-Fi, Tailscale address, Pi power warnings ("how's the deck?")
+- Your Klipper printers: status, progress, time left, temperatures ("how's the Trident doing?"), and pausing or resuming a print. Cancelling is two-step: "cancel the print on the Trident" → VESPER checks what's printing and asks → you say "yes" within a minute.
+- Reminders: "remind me in 20 minutes to check the print", "remind me at 5pm to call mom", "what are my reminders", "cancel reminder 2"
+- Alerts it sends on its own: reminders when they're due, and a printer finishing, failing or being cancelled. They pop up on the CYBERDECK page (it beeps), and on your phone too if you set up ntfy (see "Push notifications")
 - Long-term notes: "remember the Trident has the 0.6 nozzle on now", "forget note 3"
 
 Most questions never touch your Claude plan: VESPER answers them on the deck with a local model, and only calls Claude when it has to (see "On-device brain").
 
-What it **can't** do: run shell commands, read or write files, or touch anything not listed above. That's deliberate. Every new power is a tool you add on purpose (see "Adding a tool").
+What it **can't** do: run shell commands, read or write files, cancel a print without your "yes", or touch anything not listed above. That's deliberate. Every new power is a tool you add on purpose (see "Adding a tool").
 
 ---
 
@@ -85,8 +91,8 @@ This installs [Ollama](https://ollama.com) and downloads an abliterated Qwen3.5 
 
 | Who answers | What | Costs |
 |---|---|---|
-| **instant** (plain code) | the time and date, "remember that ...", "what do you remember", "forget note 2" | nothing, instant |
-| **on-device** (the local model) | chat, weather, printer status, everyday questions | nothing, a few seconds on a Pi 5 |
+| **instant** (plain code) | the time and date, notes ("remember that ...", "forget note 2"), reminders, cancelling a print | nothing, instant |
+| **on-device** (the local model) | chat, weather, printers, math, world time, Wikipedia, the deck's health, everyday questions | nothing, a few seconds on a Pi 5 |
 | **Claude** | anything that needs the web ("latest", "news", "search", "price of"), questions the local model hands over, "ask Claude ...", or when Ollama is down | your Pro usage |
 
 `VESPER_BRAIN` in `.env` picks the policy: `auto` (the table above), `local` (never Claude: fully offline and zero plan usage) or `claude` (Claude for everything). Restart after changing it: `sudo systemctl restart vesper`. The CYBERDECK page shows which one answered each message.
@@ -95,6 +101,16 @@ Notes for the Pi:
 - The 4B model needs about 3.5 GB of RAM and generates roughly 5 words a second on a Pi 5; the 2B is about twice as fast and a bit less smart. The model stays loaded (`VESPER_LOCAL_KEEP_ALIVE`, default 24 h) and VESPER warms it up at start, so only the very first answer after boot is slow.
 - Long runs make the Pi work hard: expect the fan to spin up and the battery to drain faster while it's answering.
 - Abliterated means the model's safety refusals were removed by its publisher. It only has VESPER's tools (weather, printers, notes), and it's for your own use.
+
+## Push notifications (optional)
+
+Reminders and printer alerts always show on the CYBERDECK page. To get them on your phone too, use [ntfy](https://ntfy.sh) (free, no account needed):
+
+1. Install the **ntfy** app on your iPhone and subscribe to a topic with a long random name, e.g. `vesper-k3j9x2m7q`. Anyone who knows the name can read it, so don't use something guessable.
+2. In `.env`: `VESPER_NTFY_URL=https://ntfy.sh/vesper-k3j9x2m7q` (and `VESPER_NTFY_TOKEN=` if you run your own ntfy server with access control).
+3. `sudo systemctl restart vesper`, then say "remind me in 1 minute to test this".
+
+Printer alerts are on whenever printers are set up; `VESPER_PRINTER_ALERTS=false` turns them off.
 
 ## Reach it from anywhere with Tailscale
 
@@ -138,6 +154,7 @@ Then:
 | `POST /ask` | Body `{"text": "...", "new_conversation": false}` → `{"reply": "...", "brain": "instant\|local\|claude", ...}`. Add `?format=text` for plain text |
 | `GET /status` | Name, brain mode, local model state, who answered how often, whether a conversation is open, last reply's time and cost (the CYBERDECK page uses this) |
 | `POST /reset` | Start a new conversation |
+| `GET /events?after=<id>` | Reminders and printer alerts since that event id → `{"events": [{"id", "t", "kind", "text"}], "last": <id>}` (the CYBERDECK page polls this) |
 
 Everything but `/health` needs the header `Authorization: Bearer <VESPER_TOKEN>`.
 
@@ -159,13 +176,13 @@ async def coin_flip(args):
     import random
     return text(random.choice(["Heads.", "Tails."]))
 ```
-Make the description clear, because that's how Claude decides when to use the tool. For anything that changes or deletes something (pausing a print, sending a message), make the tool ask for confirmation before it acts.
+Make the description clear, because that's how Claude (and the local model) decide when to use it. Anything that can't be undone shouldn't be a tool at all: do it in the router's instant tier with a spoken confirmation, the way cancelling a print works (`_print_cancel` in `vesper/router.py`).
 
 ## Tests
 
 ```bash
-.venv/bin/python tests/smoke_test.py     # tools, Claude wiring, HTTP API
-.venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, with a fake Ollama
+.venv/bin/python tests/smoke_test.py     # tools, reminders and alerts, Claude wiring, HTTP API
+.venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, reminders, the cancel flow, with a fake Ollama
 ```
 Both run offline with Claude, Ollama and the internet faked out. GitHub Actions runs them on every push.
 
@@ -177,10 +194,12 @@ Both run offline with Claude, Ollama and the internet faked out. GitHub Actions 
 - **Weather says the home location isn't set**: fill in `VESPER_HOME_LAT` / `VESPER_HOME_LON`.
 - **Everything goes to Claude even with a local model**: check `systemctl status ollama` and `ollama list` (the model from `VESPER_LOCAL_MODEL` must be there). The CYBERDECK page and `/status` show the local model's state.
 - **The local model is too slow**: `bash local.sh 2B` for the smaller one.
+- **No push notifications**: check `VESPER_NTFY_URL` matches the topic in the ntfy app exactly, then look at `/status` → `alerts.push_error`.
+- **A reminder came late**: VESPER was off when it was due; it fires as soon as it starts again and says how late it was.
 
 ## Next phases
 
-- **Phase 2:** more tools (PC control agent, calendar, timers with phone notifications via ntfy), plus confirmations for risky actions
+- **Phase 2:** done so far: calculator, world time, Wikipedia, deck health, print pause/resume and confirmed cancel, reminders and printer alerts with ntfy push. Still to come: PC control agent, calendar
 - **Phase 3:** voice on the deck itself: wake word (openWakeWord), speech-to-text (faster-whisper), Piper voice, USB speakerphone, presence sensing with an RD-03D radar
 
 ## License

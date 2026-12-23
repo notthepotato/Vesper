@@ -69,6 +69,19 @@ def create_app(settings: Settings, brain) -> Starlette:
             st = await st
         return JSONResponse(st)
 
+    async def events(request: Request) -> Response:
+        """Reminders and printer alerts since ?after=<id>, for the CYBERDECK page."""
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        alerts = getattr(brain, "alerts", None)
+        if alerts is None:
+            return JSONResponse({"events": [], "last": 0})
+        try:
+            after = int(request.query_params.get("after", "0"))
+        except ValueError:
+            after = 0
+        return JSONResponse({"events": alerts.events_after(after), "last": alerts.last_event_id})
+
     async def reset(request: Request) -> Response:
         if not authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -77,11 +90,17 @@ def create_app(settings: Settings, brain) -> Starlette:
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
+        tasks = []
         # load the local model in the background so the first question doesn't wait for it
-        task = asyncio.create_task(brain.warm()) if hasattr(brain, "warm") else None
+        if hasattr(brain, "warm"):
+            tasks.append(asyncio.create_task(brain.warm()))
+        alerts = getattr(brain, "alerts", None)
+        if alerts is not None:
+            tasks.append(asyncio.create_task(alerts.run()))  # reminders and printer alerts
         yield
-        if task and not task.done():
-            task.cancel()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
 
     return Starlette(
         lifespan=lifespan,
@@ -90,5 +109,6 @@ def create_app(settings: Settings, brain) -> Starlette:
             Route("/ask", ask, methods=["POST"]),
             Route("/status", status, methods=["GET"]),
             Route("/reset", reset, methods=["POST"]),
+            Route("/events", events, methods=["GET"]),
         ]
     )

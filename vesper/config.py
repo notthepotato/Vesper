@@ -95,6 +95,11 @@ class Settings:
 
     printers: dict[str, str] = field(default_factory=dict)
     moonraker_api_key: str = ""
+    printer_alerts: bool = True  # tell you when a print finishes or fails
+
+    # Push notifications through ntfy (https://ntfy.sh): reminders and printer alerts reach your phone.
+    ntfy_url: str = ""  # e.g. https://ntfy.sh/vesper-<something-long-and-random>
+    ntfy_token: str = ""
 
     # Which brain answers: "auto" (instant answers, then the local model, Claude only when needed),
     # "local" (never Claude), or "claude" (always Claude). Empty = auto if a local model is set, else claude.
@@ -136,6 +141,9 @@ class Settings:
             home_label=_env("HOME_LABEL", "home"),
             printers=_printers(_env("PRINTERS", "")),
             moonraker_api_key=_env("MOONRAKER_API_KEY", ""),
+            printer_alerts=_bool("PRINTER_ALERTS", True),
+            ntfy_url=_env("NTFY_URL").rstrip("/"),
+            ntfy_token=_env("NTFY_TOKEN"),
             data_dir=Path(_env("DATA_DIR", str(Path.home() / ".vesper"))).expanduser(),
             brain=_brain(_env("BRAIN").lower(), _env("LOCAL_MODEL")),
             local_model=_env("LOCAL_MODEL"),

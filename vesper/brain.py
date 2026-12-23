@@ -64,7 +64,7 @@ class Reply:
 
 
 class Brain:
-    def __init__(self, settings: Settings, warn_login: bool = True):
+    def __init__(self, settings: Settings, warn_login: bool = True, alerts=None):
         self.s = settings
         self.s.data_dir.mkdir(parents=True, exist_ok=True)
         # Empty folder the agent runs in, so it never sees your project files or a stray CLAUDE.md.
@@ -72,7 +72,8 @@ class Brain:
         self.workdir.mkdir(exist_ok=True)
 
         self.memory = MemoryStore(self.s.data_dir / "memory.json")
-        tools = build_tools(self.s, self.memory)
+        self.alerts = alerts
+        tools = build_tools(self.s, self.memory, alerts=alerts)
         self.tool_server = create_sdk_mcp_server(name=TOOL_SERVER, version="1.0.0", tools=tools)
         self.tool_names = [f"mcp__{TOOL_SERVER}__{t.name}" for t in tools]
 
@@ -98,9 +99,14 @@ class Brain:
     # ------------------------------------------------------------------
 
     def _abilities(self) -> str:
-        items = ["remember and forget notes", "weather anywhere"]
+        items = ["remember and forget notes", "weather anywhere", "the time anywhere in the world",
+                 "exact math with the calculate tool (use it for any arithmetic)", "look things up on Wikipedia",
+                 "check how the deck itself is doing (temperature, memory, disk, network)"]
         if self.s.printers:
-            items.append(f"check the 3D printers ({', '.join(self.s.printers)})")
+            items.append(f"check the 3D printers ({', '.join(self.s.printers)}) and pause or resume a print "
+                         "(to cancel one, the user says 'cancel the print' and confirms)")
+        if self.alerts is not None:
+            items.append("set, list and cancel reminders" + (" that also reach the user's phone" if self.s.ntfy_url else ""))
         if self.s.web_search:
             items.append("search the web for current information")
         items.append("general knowledge and conversation")

@@ -6,15 +6,28 @@ returned by build_tools(), and it's automatically allowed (see brain.py).
 
 from __future__ import annotations
 
-from typing import Any, Callable
+import asyncio
+import re
+import time
+from urllib.parse import quote
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from claude_agent_sdk import SdkMcpTool, tool
 
+from .calc import CalcError, calculate
 from .config import Settings
+from .deckinfo import deck_status
 from .memory import MemoryStore
 
+if TYPE_CHECKING:
+    from .alerts import Alerts
+
 HTTP_TIMEOUT = 8.0
+USER_AGENT = "VESPER/0.3 (personal assistant; https://github.com/notthepotato/Vesper)"
+WIKI_CHARS = 900
 
 # WMO weather codes used by Open-Meteo.
 WMO = {
@@ -47,6 +60,44 @@ def _optional_string(name: str, description: str) -> dict[str, Any]:
     }
 
 
+def _schema(props: dict[str, dict[str, Any]], required: list[str] | None = None) -> dict[str, Any]:
+    return {"type": "object", "properties": props, "required": required or []}
+
+
+_CLOCK = re.compile(r"^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\s*$", re.I)
+
+
+def parse_clock(text: str, now: datetime) -> datetime | None:
+    """'17:30', '5:30pm', '5 pm' -> the next such time after `now` (today or tomorrow)."""
+    m = _CLOCK.match(text or "")
+    if not m:
+        return None
+    hour, minute = int(m.group(1)), int(m.group(2) or 0)
+    ampm = (m.group(3) or "").lower().replace(".", "")
+    if ampm:
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if ampm == "pm" else 0)
+    if hour > 23 or minute > 59:
+        return None
+    at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if at <= now:
+        at += timedelta(days=1)
+    return at
+
+
+def describe_due(due: float, tz: str) -> str:
+    now = datetime.now(ZoneInfo(tz))
+    at = datetime.fromtimestamp(due, ZoneInfo(tz))
+    mins = max(0, round((due - time.time()) / 60))
+    when = at.strftime("%-I:%M %p")
+    if at.date() != now.date():
+        when = at.strftime("%a %-I:%M %p")
+    if mins < 60:
+        return f"in {mins} min ({when})"
+    return f"at {when}"
+
+
 def _fmt_duration(seconds: float) -> str:
     seconds = int(max(seconds, 0))
     h, rem = divmod(seconds, 3600)
@@ -62,13 +113,14 @@ def build_tools(
     settings: Settings,
     memory: MemoryStore,
     client_factory: Callable[[], httpx.AsyncClient] | None = None,
+    alerts: "Alerts | None" = None,
 ) -> list[SdkMcpTool]:
-    """Create the tool list. client_factory exists so tests can fake the network."""
+    """Create the tool list. client_factory exists so tests can fake the network. Reminder tools need `alerts`."""
 
     def http() -> httpx.AsyncClient:
         if client_factory:
             return client_factory()
-        return httpx.AsyncClient(timeout=HTTP_TIMEOUT)
+        return httpx.AsyncClient(timeout=HTTP_TIMEOUT, headers={"User-Agent": USER_AGENT})
 
     # ---------------------------------------------------------------- memory
 
@@ -188,25 +240,249 @@ def build_tools(
         else:
             matches = settings.printers
 
-        headers = {"X-Api-Key": settings.moonraker_api_key} if settings.moonraker_api_key else {}
+        from .alerts import fetch_printer
+
         reports = []
         async with http() as client:
             for name, url in matches.items():
                 try:
-                    r = await client.get(
-                        f"{url}/printer/objects/query?print_stats&virtual_sdcard&display_status&extruder&heater_bed",
-                        headers=headers,
-                    )
-                    r.raise_for_status()
-                    status = r.json()["result"]["status"]
+                    status = await fetch_printer(client, url, settings.moonraker_api_key)
                 except (httpx.HTTPError, KeyError, ValueError) as e:
                     reports.append(f"{name}: unreachable ({type(e).__name__}).")
                     continue
                 reports.append(_describe_printer(name, status))
         return text("\n".join(reports))
 
-    tools = [remember, forget, weather, printer_status]
+    def _match_printer(wanted: str) -> tuple[str, str] | str:
+        """(name, url) for a printer name, or an error message."""
+        wanted = wanted.strip().lower()
+        if not settings.printers:
+            return "No printers are set up. Add them to VESPER_PRINTERS in .env."
+        if not wanted:
+            if len(settings.printers) == 1:
+                return next(iter(settings.printers.items()))
+            return f"Which printer? I know: {printer_names}."
+        hits = [(n, u) for n, u in settings.printers.items() if wanted in n or n in wanted]
+        if len(hits) != 1:
+            return f"I don't know a printer called {wanted}. I know: {printer_names}."
+        return hits[0]
+
+    @tool(
+        "printer_action",
+        f"Pause or resume the current print on one of the user's printers ({printer_names}). Only when the user "
+        "clearly asks to pause or resume. (Cancelling a print is done by the user saying 'cancel the print', "
+        "which asks them to confirm; you can't cancel prints.)",
+        _schema(
+            {
+                "printer": {"type": "string", "description": "Printer name. May be empty if there's only one."},
+                "action": {"type": "string", "enum": ["pause", "resume"]},
+            },
+            ["action"],
+        ),
+    )
+    async def printer_action(args: dict[str, Any]) -> dict[str, Any]:
+        action = str(args.get("action") or "").strip().lower()
+        if action not in {"pause", "resume"}:
+            return error("I can only pause or resume a print.")
+        hit = _match_printer(str(args.get("printer") or ""))
+        if isinstance(hit, str):
+            return error(hit)
+        return await printer_command(hit[0], hit[1], action)
+
+    async def printer_command(name: str, url: str, action: str) -> dict[str, Any]:
+        async with http() as client:
+            ok, msg = await send_printer_command(client, name, url, settings.moonraker_api_key, action)
+        return text(msg) if ok else error(msg)
+
+    # ------------------------------------------------------------- calculator
+
+    @tool(
+        "calculate",
+        "Exact arithmetic. Always use this instead of doing math in your head. Supports + - * / ^ "
+        "parentheses, sqrt, sin/cos/tan (radians), log (natural), log10, exp, pi, e, factorial, par(a, b, ...) "
+        "for parallel resistors, db() and dbv(), and SI prefixes on numbers like 4.7k, 100n, 2.2u, 3M.",
+        _schema({"expression": {"type": "string", "description": "e.g. par(4.7k, 10k) or 1/(2*pi*sqrt(10u*100n))"}},
+                ["expression"]),
+    )
+    async def calculate_tool(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return text(calculate(str(args.get("expression") or "")))
+        except CalcError as e:
+            return error(f"Can't calculate that: {e}.")
+
+    # ------------------------------------------------------------- the deck
+
+    @tool(
+        "deck_status",
+        "How the cyberdeck VESPER runs on is doing: CPU temperature, load, memory, disk space, uptime, "
+        "Wi-Fi network, IP and Tailscale addresses, and Raspberry Pi power warnings.",
+        _schema({}),
+    )
+    async def deck_status_tool(args: dict[str, Any]) -> dict[str, Any]:
+        return text(await asyncio.to_thread(deck_status, settings.units))
+
+    # ------------------------------------------------------------- world time
+
+    @tool(
+        "world_time",
+        "The current local time in a city or place anywhere in the world, and how far ahead or behind the user it is.",
+        _schema({"place": {"type": "string", "description": "City or place, or a time zone like Asia/Tokyo"}}, ["place"]),
+    )
+    async def world_time(args: dict[str, Any]) -> dict[str, Any]:
+        place = str(args.get("place") or "").strip()
+        if not place:
+            return error("Which place?")
+        label, zone = place, None
+        if "/" in place:
+            try:
+                zone = ZoneInfo(place)
+            except (ZoneInfoNotFoundError, ValueError):
+                zone = None
+        if zone is None:
+            try:
+                async with http() as client:
+                    r = await client.get(
+                        "https://geocoding-api.open-meteo.com/v1/search",
+                        params={"name": place, "count": 1, "language": "en", "format": "json"},
+                    )
+                    r.raise_for_status()
+                    hits = r.json().get("results") or []
+            except (httpx.HTTPError, ValueError) as e:
+                return error(f"The place lookup didn't answer ({type(e).__name__}).")
+            if not hits or not hits[0].get("timezone"):
+                return error(f"Couldn't find a place called {place}.")
+            hit = hits[0]
+            label = ", ".join(x for x in [hit.get("name"), hit.get("country")] if x)
+            try:
+                zone = ZoneInfo(hit["timezone"])
+            except (ZoneInfoNotFoundError, ValueError):
+                return error(f"I don't know the time zone {hit['timezone']}.")
+        there = datetime.now(zone)
+        here = datetime.now(ZoneInfo(settings.timezone))
+        diff_h = ((there.utcoffset() or timedelta()) - (here.utcoffset() or timedelta())).total_seconds() / 3600
+        if abs(diff_h) < 0.01:
+            rel = "the same time as you"
+        else:
+            hours = f"{abs(diff_h):g} hour{'s' if abs(diff_h) != 1 else ''}"
+            rel = f"{hours} {'ahead of' if diff_h > 0 else 'behind'} you"
+        return text(f"In {label} it's {there.strftime('%-I:%M %p on %A')} ({there.tzname()}), {rel}.")
+
+    # ------------------------------------------------------------- Wikipedia
+
+    @tool(
+        "wiki_lookup",
+        "Look up a person, place, thing or concept on Wikipedia and get a short summary. Good for stable facts; "
+        "not for news or anything that changes week to week.",
+        _schema({"topic": {"type": "string", "description": "What to look up"}}, ["topic"]),
+    )
+    async def wiki_lookup(args: dict[str, Any]) -> dict[str, Any]:
+        topic = str(args.get("topic") or "").strip()
+        if not topic:
+            return error("Look up what?")
+        try:
+            async with http() as client:
+                ua = {"User-Agent": USER_AGENT}  # Wikipedia blocks requests without one
+                r = await client.get(
+                    "https://en.wikipedia.org/w/api.php",
+                    params={"action": "query", "list": "search", "srsearch": topic, "srlimit": 1, "format": "json"},
+                    headers=ua,
+                )
+                r.raise_for_status()
+                hits = r.json().get("query", {}).get("search") or []
+                if not hits:
+                    return error(f"Wikipedia has nothing on {topic}.")
+                title = hits[0]["title"]
+                r = await client.get("https://en.wikipedia.org/api/rest_v1/page/summary/" + quote(title.replace(" ", "_"), safe="'"),
+                                     headers=ua)
+                r.raise_for_status()
+                data = r.json()
+        except (httpx.HTTPError, ValueError, KeyError) as e:
+            return error(f"Wikipedia didn't answer ({type(e).__name__}).")
+        extract = (data.get("extract") or "").strip()
+        if not extract:
+            return error(f"Wikipedia's page on {title} has no summary.")
+        if len(extract) > WIKI_CHARS:
+            extract = extract[:WIKI_CHARS].rsplit(". ", 1)[0] + "."
+        return text(f"{data.get('title', title)} (Wikipedia): {extract}")
+
+    tools = [remember, forget, weather, printer_status, printer_action, calculate_tool, deck_status_tool,
+             world_time, wiki_lookup]
+
+    # ------------------------------------------------------------- reminders
+
+    if alerts is not None:
+        push = " It also goes to the user's phone." if settings.ntfy_url else ""
+
+        @tool(
+            "set_reminder",
+            "Set a reminder that pops up on the deck at a given time." + push + " Give either in_minutes "
+            "(minutes from now) or at (a clock time like 17:30 or 5:30pm, the next one coming).",
+            _schema(
+                {
+                    "text": {"type": "string", "description": "What to remind the user of"},
+                    "in_minutes": {"type": "number", "description": "Minutes from now"},
+                    "at": {"type": "string", "description": "Clock time, e.g. 17:30 or 5pm"},
+                },
+                ["text"],
+            ),
+        )
+        async def set_reminder(args: dict[str, Any]) -> dict[str, Any]:
+            what = str(args.get("text") or "").strip()
+            if not what:
+                return error("Remind you of what?")
+            mins, at = args.get("in_minutes"), str(args.get("at") or "").strip()
+            if mins not in (None, ""):
+                try:
+                    mins = float(mins)
+                except (TypeError, ValueError):
+                    return error("in_minutes must be a number.")
+                if not 0 < mins <= 60 * 24 * 60:
+                    return error("Reminders can be from a minute to 60 days away.")
+                due = time.time() + mins * 60
+            elif at:
+                when = parse_clock(at, datetime.now(ZoneInfo(settings.timezone)))
+                if when is None:
+                    return error(f"I don't understand the time {at}. Use something like 17:30 or 5:30pm.")
+                due = when.timestamp()
+            else:
+                return error("When? Give in_minutes or at.")
+            try:
+                rem = alerts.add(due, what)
+            except ValueError as e:
+                return error(str(e).capitalize() + ".")
+            return text(f"Reminder {rem.id} set {describe_due(rem.due, settings.timezone)}: {rem.text}.")
+
+        @tool("list_reminders", "The reminders that are still waiting, with their numbers.", _schema({}))
+        async def list_reminders(args: dict[str, Any]) -> dict[str, Any]:
+            if not alerts.reminders:
+                return text("No reminders waiting.")
+            return text(" ".join(f"Reminder {r.id} {describe_due(r.due, settings.timezone)}: {r.text}."
+                                 for r in alerts.reminders))
+
+        @tool("cancel_reminder", "Cancel a waiting reminder by its number.", {"reminder_id": int})
+        async def cancel_reminder(args: dict[str, Any]) -> dict[str, Any]:
+            gone = alerts.cancel(int(args["reminder_id"]))
+            if not gone:
+                return error(f"There's no reminder {args['reminder_id']}.")
+            return text(f"Cancelled reminder {gone.id}: {gone.text}.")
+
+        tools += [set_reminder, list_reminders, cancel_reminder]
+
     return tools
+
+
+async def send_printer_command(client: httpx.AsyncClient, name: str, url: str, api_key: str, action: str) -> tuple[bool, str]:
+    """POST pause / resume / cancel to Moonraker. Returns (ok, sentence to say)."""
+    headers = {"X-Api-Key": api_key} if api_key else {}
+    try:
+        r = await client.post(f"{url}/printer/print/{action}", headers=headers)
+        r.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        return False, f"{name} refused to {action} (HTTP {e.response.status_code}); is it printing?"
+    except httpx.HTTPError as e:
+        return False, f"{name} is unreachable ({type(e).__name__})."
+    past = {"pause": "paused", "resume": "resumed", "cancel": "cancelled"}[action]
+    return True, f"{name}: print {past}."
 
 
 def _describe_printer(name: str, status: dict[str, Any]) -> str:
