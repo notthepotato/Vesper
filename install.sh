@@ -41,6 +41,13 @@ if [ ! -f .env ]; then
   TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
   sed -i "s|^VESPER_TOKEN=.*|VESPER_TOKEN=$TOKEN|" .env
   chmod 600 .env
+  # reminders and "what time is it" follow this machine's clock, not the example's
+  ZONE="$(cat /etc/timezone 2>/dev/null || true)"
+  [ -n "$ZONE" ] || ZONE="$(readlink -f /etc/localtime | sed -n 's|.*/zoneinfo/||p')"
+  if [ -n "$ZONE" ] && [ -e "/usr/share/zoneinfo/$ZONE" ]; then
+    sed -i "s|^VESPER_TIMEZONE=.*|VESPER_TIMEZONE=$ZONE|" .env
+    echo "    time zone: $ZONE (change VESPER_TIMEZONE in .env if that's wrong)"
+  fi
 else
   echo "==> Keeping your existing .env"
 fi
