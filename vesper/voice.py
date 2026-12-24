@@ -350,12 +350,12 @@ class Voice:
     def _turn(self) -> None:
         """Wait for something to do, then do it."""
         woken: list[Any] | None = None
+        self.sound.stopped.clear()      # a cancel only counts for the turn it was meant for
         if self.s.wake_word and not (self._go.is_set() or self._say):
             woken = self._wait_for_wake()
         elif not (self._go.is_set() or self._say):
             self._poke.wait()
         self._poke.clear()
-        self.sound.stopped.clear()
         if self._quit:
             return
         if self._say:

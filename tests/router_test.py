@@ -488,6 +488,16 @@ async def test_calendar():
     check((await r.status())["calendar"]["linked"] == {"home": g.errors["home"]}, "/status shows it")
     check("secret-key" not in repr(r.s), "the link isn't in the settings' repr")
 
+    from vesper.when import parse_when
+    tue = datetime(2026, 12, 22, 14, 0)
+    for said, want in (
+        ("dentist friday at 3", (25, "15:00", None, "dentist")), ("lunch tomorrow from 11 to 1pm", (23, "11:00", 120, "lunch")),
+        ("shift tomorrow 10pm to 6am", (23, "22:00", 480, "shift")), ("standup tomorrow at 9 in the morning", (23, "09:00", None, "standup")),
+        ("print 3 parts tomorrow at noon for half an hour", (23, "12:00", 30, "print 3 parts")), ("rent on the 31st", (31, None, None, "rent")),
+        ("call sun city tomorrow at 5pm", (23, "17:00", None, "call sun city")), ("brunch on sun at 10", (27, "10:00", None, "brunch")),
+    ):
+        w = parse_when(said, tue)
+        check((w.day.day, w.at and w.at.strftime("%H:%M"), w.minutes, w.rest) == want, f"understands: {said}")
     from vesper.config import parse_calendars
     check(parse_calendars("home=webcal://a.test/x?k=1,2&b=3, https://b.test/y.ics") ==
           {"home": "https://a.test/x?k=1,2&b=3", "calendar 2": "https://b.test/y.ics"}, "VESPER_CALENDARS parsing")

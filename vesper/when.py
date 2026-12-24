@@ -15,7 +15,7 @@ _MONTHS = ["january", "february", "march", "april", "may", "june", "july", "augu
 _WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
           "nine": 9, "ten": 10}
 _NUM = r"(?:\d+(?:\.\d+)?|" + "|".join(_WORDS) + r")"
-_DAY = "|".join(_DAYS) + "|mon|tues|tue|wed|thurs|thur|thu|fri|sat|sun"
+_DAY = "|".join(_DAYS) + "|mon|tues|tue|thurs|thur|thu|fri"
 _MON = "|".join(_MONTHS) + "|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec"
 _T = r"(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)(?![a-z])|\d{1,2}:\d{2}|noon|midnight)"
 _LOOSE = rf"(?:{_T}|\d{{1,2}}(?!\s*(?:st|nd|rd|th|/|-|:|\d|min|hour|hr|day|week|month)))"
@@ -27,7 +27,9 @@ DAY_MONTH = re.compile(rf"\b(?:on\s+|for\s+)?(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|t
 NTH = re.compile(r"\b(?:on\s+|for\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)\b", re.I)
 IN_DAYS = re.compile(rf"\bin\s+({_NUM})\s+(day|week)s?\b", re.I)
 RELATIVE = re.compile(r"\b(?:on\s+|for\s+)?(the\s+day\s+after\s+tomorrow|today|tonight|tomorrow)\b", re.I)
-WEEKDAY = re.compile(rf"\b(?:on\s+|for\s+)?(?:(this|next|coming)\s+)?({_DAY})\b", re.I)
+# "wed", "sat" and "sun" are words too ("call Sun City"), so they need an "on" or "this" in front
+WEEKDAY = re.compile(rf"\b(?:on\s+|for\s+)?(?:(this|next|coming)\s+)?({_DAY}|(?<=on )(?:wed|sat|sun)|"
+                     rf"(?<=this )(?:wed|sat|sun)|(?<=next )(?:wed|sat|sun))\b", re.I)
 PART = re.compile(r"\b(?:in\s+the\s+)?(morning|afternoon|evening|night)\b", re.I)
 RANGE = re.compile(rf"\b(?:from\s+|at\s+|between\s+)?({_LOOSE})\s*(?:-|to|until|till|and)\s*({_T})", re.I)
 AT = re.compile(rf"\b(?:at|by)\s+({_LOOSE})(?![\w])", re.I)

@@ -207,6 +207,13 @@ def test_wake_word():
         sound.words = ["What time is it?"]
         voice.listen()
         until(lambda: len(voice.exchanges) == 3, "V works too")
+        voice.listen()
+        until(lambda: voice.state == "listening", "listening")
+        voice.stop()
+        until(lambda: voice.state == "idle" and sound.open == 1, "cancelled")
+        sound.words = ["Hey Vesper, what day is it?"]
+        voice.announce("Poke.")
+        until(lambda: len(voice.exchanges) == 4, "the wake word works in one breath after a cancel")
     check(sound.open == 0, "the microphone is closed at the end")
 
 

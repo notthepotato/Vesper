@@ -77,10 +77,10 @@ fetch "tts-models/vits-piper-$VOICE.tar.bz2" a48d4017da0f77668b27bed63fe6e04dd64
 fetch "kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2" f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a
 
 say "==> Microphone and speaker"
-if ! id -nG | grep -qw audio; then
+case " $(id -nG) " in *" audio "*) ;; *)
   sudo usermod -aG audio "$(id -un)"
-  say "    added you to the 'audio' group (VESPER picks it up when it restarts)"
-fi
+  say "    added you to the 'audio' group (VESPER picks it up when it restarts)" ;;
+esac
 if ! .venv/bin/python -m vesper.voice; then
   say "    Plug in a USB microphone (or speakerphone) and run this again."
   say "    To choose devices yourself, set VESPER_MIC and VESPER_SPEAKER in .env; 'arecord -L' lists the names."
