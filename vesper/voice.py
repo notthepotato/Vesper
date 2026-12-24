@@ -265,13 +265,14 @@ class Models:
         if not pieces or any(p not in known for p in pieces):
             raise VoiceError(f"\"{phrase}\" can't be a wake phrase; use plain English letters")
         kw = self.folder / "wake.txt"
-        # boosted and with a low bar: measured on 41 synthetic voices, this found the most without false alarms
-        kw.write_text(" ".join(pieces) + " :4.0 #0.02\n", encoding="utf-8")
+        # Measured on 117 hard clips (accents, echo, noise) and 156 lookalikes ("Hey, best person"): a small boost and
+        # a wider search (max_active_paths) found 83 with 1 false alarm. More boost or width finds more, but misfires
+        kw.write_text(" ".join(pieces) + " :2.0 #0.02\n", encoding="utf-8")
         name = "{}-epoch-12-avg-2-chunk-16-left-64{}.onnx"
         return self._so.KeywordSpotter(
             tokens=str(d / "tokens.txt"), encoder=str(d / name.format("encoder", ".int8")),
             decoder=str(d / name.format("decoder", "")), joiner=str(d / name.format("joiner", ".int8")),
-            keywords_file=str(kw), num_threads=1)
+            keywords_file=str(kw), num_threads=1, max_active_paths=8)
 
     def wake_stream(self) -> Callable[[Any], bool]:
         """A function to feed microphone chunks to; True when the wake phrase was heard."""
