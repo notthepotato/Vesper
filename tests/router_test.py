@@ -187,7 +187,7 @@ async def test_auto():
     names = {t["function"]["name"] for t in body["tools"]}
     check(names == {"remember", "forget", "weather", "printer_status", "printer_action", "calculate", "deck_status",
                     "world_time", "wiki_lookup", "set_reminder", "list_reminders", "cancel_reminder", "mesh_read", "mesh_nodes",
-                    "mesh_send", "calendar_read", "calendar_add", "calendar_remove", "ask_claude"},
+                    "mesh_send", "list_items", "calendar_read", "calendar_add", "calendar_remove", "ask_claude"},
           "local model gets the tools")
     check("calculate for every bit of arithmetic" in body["messages"][0]["content"], "...and is told to use the calculator")
     check("0.6 nozzle" in body["messages"][0]["content"], "saved notes are in the local prompt")

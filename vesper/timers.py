@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import datetime, timedelta
+from calendar import monthrange
+from datetime import date, datetime, timedelta
 from datetime import time as clock
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from .when import parse_when
+from .when import DAY_MONTH, MONTH_DAY, parse_when
 
 if TYPE_CHECKING:
     from .alerts import Alerts, Reminder
@@ -66,12 +67,18 @@ def say_length(secs: float) -> str:
 
 
 # ---- repeats -------------------------------------------------------------------------------
-# Kept as weekday digits ("01234" is Monday to Friday) or "s7200" for every two hours.
+# Kept as weekday digits ("01234" is Monday to Friday), "s7200" for every two hours, "m1" for the first of every
+# month or "y0605" for every June 5.
 _DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 _DAY = "(?:" + "|".join(_DAYS) + ")s?"
 EVERY_DAY = re.compile(
     rf"\b(?:(?:every|each)\s+(?:(?:single\s+)?(?P<part>day|morning|afternoon|evening|night|weekday|weekend)|"
     rf"(?P<days>{_DAY}(?:(?:\s*,\s*|\s+)(?:and\s+)?{_DAY})*)(?:\s+(?P<when>morning|afternoon|evening|night))?)\b|(?P<daily>daily)\b)", re.I)
+_ORD = r"(?P<{0}>first|last(?:\s+day)?|\d{{1,2}}(?:st|nd|rd|th))"
+EVERY_MONTH = re.compile(
+    r"\b(?:(?:on\s+)?the\s+" + _ORD.format("a") + r"(?:\s+day)?\s+of\s+(?:every|each|the)\s+month|"
+    r"(?:(?:every|each)\s+month|monthly)(?:\s+on\s+the\s+" + _ORD.format("b") + r"(?:\s+day)?(?:\s+of\s+the\s+month)?)?)\b", re.I)
+EVERY_YEAR = re.compile(r"\b(?:(?:every|each)\s+year|yearly|annually)\b", re.I)
 EVERY_SPAN = re.compile(rf"\b(?:every|each)\s+(?P<span>(?:\d+(?:\.\d+)?[\s-]*)?(?:hours?|minutes?|mins?))\b", re.I)
 _PART_AT = {"morning": clock(9), "afternoon": clock(14), "evening": clock(18), "night": clock(21)}
 
@@ -90,7 +97,23 @@ def repeat_days(text: str) -> str | None:
     return "".join(sorted({str(_DAYS.index(w)) for w in words}))
 
 
+def nth(n: int) -> str:
+    return f"{n}{'th' if 10 < n % 100 < 14 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def falls_on(repeat: str, d: date) -> bool:
+    """Weekday digits, "m15" (the 15th of every month, or its last day if that comes first) or "y0605" (June 5)."""
+    if repeat[0] in "my":
+        day = int(repeat[1:] if repeat[0] == "m" else repeat[3:5])
+        return d.day == min(day, monthrange(d.year, d.month)[1]) and (repeat[0] == "m" or d.month == int(repeat[1:3]))
+    return str(d.weekday()) in repeat
+
+
 def say_repeat(repeat: str) -> str:
+    if repeat.startswith("m"):
+        return "every month on the " + ("last day" if repeat == "m31" else nth(int(repeat[1:])))
+    if repeat.startswith("y"):
+        return f"every year on {date(2000, int(repeat[1:3]), int(repeat[3:5])).strftime('%B %-d')}"
     if repeat.startswith("s"):
         return "every " + re.sub(r"^1 (?=hour$|minute$)", "", say_length(float(repeat[1:])))
     named = {"0123456": "every day", "01234": "every weekday", "56": "every weekend day"}
@@ -104,19 +127,19 @@ def next_due(due: float, repeat: str, now: float, tz: ZoneInfo) -> float:
         return due + every * (max(0, int((now - due) // every)) + 1)
     at = datetime.fromtimestamp(due, tz)
     day = max(at.date(), datetime.fromtimestamp(now, tz).date())
-    for n in range(9):
+    for n in range(368):
         d = day + timedelta(days=n)
         t = datetime.combine(d, at.time(), tz).timestamp()
-        if str(d.weekday()) in repeat and t > max(now, due):
+        if falls_on(repeat, d) and t > max(now, due):
             return t
     raise ValueError(f"bad repeat {repeat!r}")
 
 
 def first_due(repeat: str, at: clock, now: datetime) -> float:
-    for n in range(8):
+    for n in range(368):
         d = now.date() + timedelta(days=n)
         t = datetime.combine(d, at, now.tzinfo)
-        if str(d.weekday()) in repeat and t > now:
+        if falls_on(repeat, d) and t > now:
             return t.timestamp()
     raise ValueError(f"bad repeat {repeat!r}")
 
@@ -142,6 +165,9 @@ CANCEL_NAMED = re.compile(_PLEASE + r"(?:cancel|delete|remove|stop)\s+(?:the\s+|
 ALARMS = ("wake up", "alarm")        # what as_reminder calls them
 ALARM = re.compile(_PLEASE + r"(?:wake\s+me(?:\s+up)?\s+(?P<wake>(?:at|in|tomorrow|every|on)\b.+?)|(?:set|make|create)\s+(?:an?\s+|my\s+)?alarm\s+(?P<alarm>(?:for|at|in|tomorrow|every|on)\b.+?))[\s.!]*$", re.I)
 WHICH_TIMERS = re.compile(r"^\s*(?:what|which)\s+timers\s+(?:are|do\s+i\s+have)\b[\w\s]*[?.!\s]*$", re.I)
+CHANGE = re.compile(
+    _PLEASE + r"(?:change|move|push|reschedule|set)\s+(?:back\s+)?(?:the\s+|my\s+)?(?:reminder\s+(?:number\s+)?(?P<id>\d+)|(?P<alarm>alarm)|"
+    r"(?P<name>(?!an?\b)[\w' -]+?)\s+reminder)\s+(?:to|for)\s+(?P<when>.+?)[\s.!]*$", re.I)
 _FILLER = re.compile(r"\b(?:a|an|the|my|me|new|another|timer|for|of|called|named|to|please|minute|length)\b", re.I)
 
 
@@ -183,7 +209,7 @@ def as_reminder(text: str) -> str:
 def answer(text: str, alerts: "Alerts", tz: str) -> str | None:
     """The reply, or None if this isn't about a timer, a repeat or a snooze."""
     said = as_reminder(digits(text))
-    return _timer(said, alerts) or _snooze(said, alerts, tz) or _repeat(said, alerts, tz) or _cancel_named(said, alerts)
+    return _timer(said, alerts) or _snooze(said, alerts, tz) or _change(said, alerts, tz) or _repeat(said, alerts, tz) or _cancel_named(said, alerts)
 
 
 def _timer(text: str, alerts: "Alerts") -> str | None:
@@ -278,6 +304,21 @@ def _repeat(text: str, alerts: "Alerts", tz: str) -> str | None:
         due, repeat, what = time.time() + secs, f"s{secs:.0f}", rest[: e.start()] + " " + rest[e.end():]
         if parse_when(what, now).at:
             return None             # "every 2 hours from 9 to 5": more than this understands
+    elif e := EVERY_MONTH.search(rest):
+        said = (e.group("a") or e.group("b") or nth(now.day)).lower()
+        day = 1 if said == "first" else 31 if said.startswith("last") else int(re.match(r"\d+", said).group())
+        w = parse_when((rest[: e.start()] + " " + rest[e.end():]).strip(), now)
+        if w.day or not 1 <= day <= 31:
+            return None
+        repeat, what = f"m{day}", w.rest
+        due = first_due(repeat, w.at or clock(9), now)
+    elif e := EVERY_YEAR.search(rest):
+        left = (rest[: e.start()] + " " + rest[e.end():]).strip()
+        w = parse_when(left, now)
+        if not w.day or not (MONTH_DAY.search(left) or DAY_MONTH.search(left)):
+            return "Which day of the year? Say it like \"remind me every year on june 5 to call grandma\"."
+        repeat, what = f"y{w.day:%m%d}", w.rest
+        due = first_due(repeat, w.at or clock(9), now)
     elif e := EVERY_DAY.search(rest):
         part = (e.group("part") or e.group("when") or "").lower()
         repeat = repeat_days(e.group("days") or ("daily" if e.group("daily") or part in _PART_AT else part))
@@ -303,6 +344,51 @@ def _repeat(text: str, alerts: "Alerts", tz: str) -> str | None:
         return str(err).capitalize() + "."
     from .tools import describe_due
     return f"{'Alarm' if r.text in ALARMS else 'Reminder'} set {say_repeat(repeat)}, next {describe_due(r.due, tz)}: {r.text}. Say \"cancel reminder {r.id}\" to stop it."
+
+
+def _change(text: str, alerts: "Alerts", tz: str) -> str | None:
+    """"Move my gym reminder to 7pm", "change my alarm to 6:30", "push reminder 2 to friday"."""
+    m = CHANGE.match(text)
+    if not m:
+        return None
+    mine = [r for r in alerts.reminders if r.kind == "reminder"]
+    name = (m.group("name") or "").strip().lower()
+    if m.group("id"):
+        hits = [r for r in mine if r.id == int(m.group("id"))]
+    elif m.group("alarm"):
+        hits = [r for r in mine if r.text in ALARMS]
+    else:
+        hits = [r for r in mine if name in r.text.lower()]
+    if len(hits) != 1:
+        if not hits:
+            return "There's no alarm set." if m.group("alarm") else f"There's no reminder {m.group('id') or 'about ' + name}."
+        return "Which one? " + " ".join(f"Reminder {r.id} {describe(r, tz)}." for r in hits)
+    r, zone = hits[0], ZoneInfo(tz)
+    now, old = datetime.now(zone), datetime.fromtimestamp(hits[0].due, zone)
+    said = m.group("when")
+    bare = re.fullmatch(r"(?:at\s+)?(\d{1,2})(?::(\d\d))?", said, re.I)
+    if bare and 1 <= int(bare.group(1)) <= 12:          # "to 7": whichever 7 is nearer the time it was
+        base = int(bare.group(1)) % 12 * 60 + int(bare.group(2) or 0)
+        was = old.hour * 60 + old.minute
+        minutes = min((base, base + 720), key=lambda t: min(abs(t - was), 1440 - abs(t - was)))
+        said = f"{minutes // 60:02d}:{minutes % 60:02d}"
+    w = parse_when(said, now)
+    if w.rest or (w.day is None and w.at is None) or w.at is None and w.part:
+        return None
+    at = w.at or old.time()
+    if r.repeat:
+        if w.day or r.repeat.startswith("s"):
+            return "That one repeats, so I can only change its time. Cancel it and set a new one for other days."
+        due = first_due(r.repeat, at, now)
+    else:
+        day = w.day or old.date()
+        due = datetime.combine(day, at, zone).timestamp()
+        if due <= now.timestamp() and w.day is None:
+            due = datetime.combine(day + timedelta(days=1), at, zone).timestamp()
+        if due <= now.timestamp():
+            return "That time has already passed."
+    alerts.move(r, due)
+    return f"Moved: {'alarm' if r.text in ALARMS else 'reminder'} {describe(r, tz)}."
 
 
 def _cancel_named(text: str, alerts: "Alerts") -> str | None:

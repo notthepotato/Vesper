@@ -27,6 +27,7 @@ from .agenda import Agenda, AgendaError
 from .alerts import Alerts, fetch_printer
 from .brain import Brain, Reply
 from .config import Settings
+from .lists import Lists
 from .local import LocalBrain, LocalError
 from .mesh import BROADCAST, Draft, MeshError, MeshHub
 from . import everyday, timers
@@ -158,8 +159,9 @@ class Router:
         self.mesh = MeshHub(settings.data_dir)
         self.agenda = Agenda(settings, http_factory)
         self.alerts = Alerts(settings, http_factory, mesh=self.mesh, agenda=self.agenda)
+        self.lists = Lists(settings.data_dir / "lists.json")
         self.claude = Brain(settings, warn_login=settings.brain != "local", alerts=self.alerts, mesh=self.mesh,
-                            agenda=self.agenda)
+                            agenda=self.agenda, lists=self.lists)
         self.memory = self.claude.memory
         self.local: LocalBrain | None = None
         self._http_factory = http_factory
@@ -167,13 +169,13 @@ class Router:
         self._pending_mesh: tuple[Draft, float] | None = None       # the message, expiry (monotonic)
         if settings.brain != "claude":
             tools = build_tools(settings, self.memory, client_factory=http_factory, alerts=self.alerts,
-                                mesh=self.mesh, agenda=self.agenda)
+                                mesh=self.mesh, agenda=self.agenda, lists=self.lists)
             self.local = LocalBrain(settings, self.memory, tools, client_factory=http_factory)
         self.voice: Voice | None = None
         if settings.voice_on:
             self.voice = Voice(settings, self.ask)
             self.alerts.on_alert = self._speak_alert
-        self._pending_clear = 0.0       # until when "yes" deletes every reminder (monotonic)
+        self._pending_clear: tuple[str, float] | None = None    # what "yes" empties: a list, or "" for all reminders; expiry
         self._lock = asyncio.Lock()
         self._last_activity = 0.0
         self._claude_fresh = False      # next Claude call starts a new session
@@ -197,6 +199,7 @@ class Router:
 
     def _instant(self, text: str) -> str | None:
         """Answers that need no model at all."""
+        text = re.sub(r"[\s,]+(?:please|thanks|thank\s+you)[\s.!]*$", "", text, flags=re.I) or text
         if ASK_TIME.match(text):
             return "It's " + self._now().strftime("%-I:%M %p") + "."
         if ASK_DATE.match(text):
@@ -210,7 +213,7 @@ class Router:
         if m:
             removed = self.memory.remove(int(m.group(1)))
             return f"Done, note {removed.id} is gone." if removed else f"There's no note {m.group(1)}."
-        for tier in (lambda t: timers.answer(t, self.alerts, self.s.timezone), self._reminder, self._calendar):
+        for tier in (self.lists.answer, lambda t: timers.answer(t, self.alerts, self.s.timezone), self._reminder, self._calendar):
             answer = tier(text)
             if answer is not None:
                 return answer
@@ -408,20 +411,30 @@ class Router:
         push = " I'll ping your phone too." if self.s.ntfy_url else ""
         return f"{'Alarm' if rem.text in timers.ALARMS else 'Reminder'} set {describe_due(rem.due, self.s.timezone)}: {rem.text}.{push}"
 
-    def _clear_reminders(self, text: str) -> str | None:
-        until, self._pending_clear = self._pending_clear, 0.0
+    def _clear(self, text: str) -> str | None:
+        pending, self._pending_clear = self._pending_clear, None
         mine = [r for r in self.alerts.reminders if r.kind == "reminder"]
-        if until and CONFIRM.match(text):
+        if pending and CONFIRM.match(text):
+            name, until = pending
             if time.monotonic() > until:
                 return "That was more than a minute ago, so I didn't delete anything. Ask again if you still want to."
+            if name:
+                return self.lists.clear(name)
             for r in mine:
                 self.alerts.cancel(r.id)
             return f"Deleted {len(mine)} reminder{'s' if len(mine) != 1 else ''}."
+        name = self.lists.wants_clear(text)
+        if name:
+            n = len(self.lists.lists.get(name, []))
+            if not n:
+                return f"The {name} list is already empty."
+            self._pending_clear = (name, time.monotonic() + CONFIRM_WINDOW_S)
+            return f"Clear the {name} list, {n} thing{'s' if n != 1 else ''}? Say yes within a minute."
         if not CLEAR_REMINDERS.match(text):
             return None
         if not mine:
             return "No reminders waiting."
-        self._pending_clear = time.monotonic() + CONFIRM_WINDOW_S
+        self._pending_clear = ("", time.monotonic() + CONFIRM_WINDOW_S)
         return f"Delete {'all ' + str(len(mine)) + ' reminders' if len(mine) > 1 else 'your one reminder'}? Say yes within a minute."
 
     async def _print_cancel(self, text: str) -> str | None:
@@ -552,9 +565,9 @@ class Router:
             if REFUSE.match(text) and (self._pending_cancel or self._pending_mesh or self._pending_clear):
                 sending_it = self._pending_mesh is not None
                 self._pending_cancel = self._pending_mesh = None
-                self._pending_clear = 0.0
+                self._pending_clear = None
                 return self._finish(self._plain("Okay, I didn't send it." if sending_it else "Okay, I left it alone.", "instant", start, new), text)
-            confirmable = self._clear_reminders(text)
+            confirmable = self._clear(text)
             printing = await self._print_cancel(text)
             if confirmable is None:
                 confirmable = printing
@@ -577,7 +590,7 @@ class Router:
 
             instant = await self._print_pause(text)
             if instant is None and MORNING.match(text):
-                instant = await briefing(self.s, self.alerts, self.agenda, self.mesh, self._client)
+                instant = await briefing(self.s, self.alerts, self.agenda, self.mesh, self._client, self.lists)
             if instant is None:
                 instant = self._instant(text)
             if instant is not None:

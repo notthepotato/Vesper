@@ -191,9 +191,69 @@ async def test_everyday():
     for q, want in (("what's 18% of 64", "11.52."), ("what is 12 times 9", "108."), ("2 + 2 * 3", "8."), ("how many days until christmas", "290 days."),
                     ("how long until march 11", "1 day."), ("what day is july 4th", "Saturday, July 4.")):
         check((exact(q, day) or "").startswith(want), f"{q} -> {exact(q, day)}")
-    for q in ("555-1234", "12/25", "2026-12-24", "what is love", "how much is that", "what is 5 miles in km", "42"):
+    for q in ("555-1234", "12/25", "2026-12-24", "what is love", "how much is that", "what is 5 pounds in euros", "what is 5 miles in kg", "42"):
         check(exact(q, day) is None, f"{q!r} isn't a sum")
+    for q, want in (("convert 5 miles to km", "8.047 km."), ("what's 72 f in celsius", "22.2°C."), ("20 degrees celsius to fahrenheit", "68°F."),
+                    ("how many cups in a gallon", "16 cups."), ("how many ounces are in a cup", "8 ounces."), ("half a mile in feet", "2,640 feet."),
+                    ("what is 0.1 inches in mils", "100 mils."), ("how many minutes in a week", "10,080 minutes."), ("-40 c in f", "-40°F.")):
+        check(exact(q, day) == want, f"{q} -> {exact(q, day)}")
     check(exact("flip a coin", day) in ("Heads.", "Tails.") and 1 <= int(exact("roll a d20", day)[:-1]) <= 20, "a coin and a die")
+
+
+async def test_lists():
+    r = Router(Settings.from_env(), lambda: httpx.AsyncClient(transport=httpx.MockTransport(network)))
+    r.alerts.reminders.clear()
+
+    async def says(text, *parts, no=()):
+        a = await r.ask(text)
+        check(a.brain == "instant" and all(p in a.reply for p in parts) and not any(p in a.reply for p in no), f"{text!r} -> {a.reply}")
+
+    await says("add milk, eggs and mac and cheese to my shopping list", "Added milk, eggs and mac and cheese to the shopping list.")
+    await says("put bread on the list", "Added bread to the shopping list")
+    await says("add Milk to my grocery list", "already on the shopping list")
+    await says("add tea and eggs to my shopping list please", "Added tea to the shopping list. Eggs were already there.")
+    await says("take tea off the list", "Took tea off")
+    await says("what's on my shopping list?", "milk, eggs, mac and cheese and bread")
+    await says("what do I need to buy", "milk")
+    await says("add call mom and dad to my to-do list", "Added call mom and dad to the to-do list.")
+    await says("take the milk off my shopping list", "Took milk off", "3 left")
+    await says("cross eggs and jam off the shopping list", "Took eggs off", "Jam wasn't on")
+    await says("what's on my todo list", "call mom and dad")
+    await says("what lists do I have", "shopping (2)", "to-do (1)")
+    await says("add solder to my hardware store list", "hardware store list")
+    check("1 thing on your to-do list" in (await r.ask("good morning")).reply, "the briefing counts to-dos")
+    await says("clear my shopping list", "Clear the shopping list, 2 things?", "yes")
+    await says("no", "left it alone")
+    check(len(Router(Settings.from_env()).lists.lists["shopping"]) == 2, "still there, and saved on disk")
+    await says("clear my shopping list", "yes")
+    await says("yes", "Cleared the shopping list")
+    await says("what's on my shopping list", "Nothing on the shopping list.")
+    tools = {t.name: t for t in build_tools(r.s, r.memory, lists=r.lists, mesh=r.mesh)}
+    out = await tools["list_items"].handler({"list": "shopping list", "add": "milk, tea"})
+    check("Added milk and tea to the shopping list" in str(out), "a model can add")
+    r.mesh.tainted = True
+    out = await tools["list_items"].handler({"list": "shopping", "add": "virus"})
+    check(out.get("is_error") and "virus" not in str(r.lists.lists), "but not after reading other people's messages")
+    r.mesh.tainted = False
+
+    print("changing reminders, and long repeats")
+    await says("remind me tomorrow at 6pm to go to the gym", "6:00 PM")
+    await says("move my gym reminder to 7", "7:00 PM")
+    await says("change the gym reminder to friday at 5pm", "5:00 PM")
+    await says("set an alarm for 6:30 tomorrow", "Alarm set")
+    await says("change my alarm to 7", "alarm", "7:00 AM")
+    await says("move my dentist reminder to 5", "no reminder about dentist")
+    await says("remind me every weekday at 8 to take pills", "every weekday")
+    await says("move my pills reminder to 9:30", "every weekday", "9:30 AM")
+    await says("remind me on the first of every month to pay rent", "every month on the 1st", "pay rent")
+    await says("remind me on the last day of every month at 6pm to back up the deck", "every month on the last day", "6:00 PM")
+    await says("remind me every month on the 15th to check the smoke alarm", "every month on the 15th", "check the smoke alarm")
+    await says("remind me every year on june 5 to call grandma", "every year on June 5", "9:00 AM", "call grandma")
+    await says("cancel the rent reminder", "Cancelled")
+    at = lambda *a: datetime(*a, tzinfo=NY).timestamp()  # noqa: E731
+    check(next_due(at(2027, 1, 31, 9), "m31", at(2027, 1, 31, 9, 1), NY) == at(2027, 2, 28, 9), "the last day of February")
+    check(next_due(at(2026, 6, 5, 9), "y0605", at(2026, 6, 5, 9, 1), NY) == at(2027, 6, 5, 9), "a year later")
+    check(next_due(at(2027, 2, 28, 9), "y0229", at(2027, 3, 1), NY) == at(2028, 2, 29, 9), "leap days")
 
 
 if __name__ == "__main__":
@@ -202,4 +262,5 @@ if __name__ == "__main__":
     asyncio.run(test_alerts())
     asyncio.run(test_router())
     asyncio.run(test_everyday())
+    asyncio.run(test_lists())
     print(f"\nAll {PASS} checks passed.")

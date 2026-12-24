@@ -14,6 +14,7 @@ import httpx
 from .agenda import Agenda
 from .alerts import Alerts, fetch_printer
 from .config import Settings
+from .lists import Lists
 from .mesh import MeshHub
 from .when import say_time
 
@@ -65,7 +66,8 @@ async def _try(job: Any) -> str:
         return ""
 
 
-async def briefing(s: Settings, alerts: Alerts, agenda: Agenda, mesh: MeshHub, http: Callable[[], httpx.AsyncClient]) -> str:
+async def briefing(s: Settings, alerts: Alerts, agenda: Agenda, mesh: MeshHub, http: Callable[[], httpx.AsyncClient],
+                   lists: Lists | None = None) -> str:
     tz = ZoneInfo(s.timezone)
     now = datetime.now(tz)
     hello = "Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 18 else "Good evening"
@@ -77,6 +79,9 @@ async def briefing(s: Settings, alerts: Alerts, agenda: Agenda, mesh: MeshHub, h
     due = [(at, r) for at, r in due if at.date() == today]
     if due:
         parts.append(f"Reminder{'s' if len(due) > 1 else ''}: " + "; ".join(f"{r.text}, {say_time(at)}" for at, r in due[:5]) + ".")
+    todo = len(lists.lists.get("to-do", [])) if lists else 0
+    if todo:
+        parts.append(f"{todo} thing{'s' if todo != 1 else ''} on your to-do list.")
     parts.append(printers)
     unread = len(mesh.unread()) if mesh.have_snapshot else 0
     if unread:

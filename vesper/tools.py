@@ -27,6 +27,7 @@ from .when import parse_span, parse_when
 
 if TYPE_CHECKING:
     from .agenda import Agenda
+    from .lists import Lists
     from .alerts import Alerts
     from .mesh import MeshHub
 
@@ -124,6 +125,7 @@ def build_tools(
     alerts: "Alerts | None" = None,
     mesh: "MeshHub | None" = None,
     agenda: "Agenda | None" = None,
+    lists: "Lists | None" = None,
 ) -> list[SdkMcpTool]:
     """Create the tool list. client_factory exists so tests can fake the network. Reminder tools need `alerts`."""
 
@@ -519,6 +521,29 @@ def build_tools(
         tools += [set_reminder, list_reminders, cancel_reminder]
 
     # ------------------------------------------------------------- calendar
+
+    if lists is not None:
+        from .lists import ListError, split_items
+
+        @tool(
+            "list_items",
+            "Add to or read one of the user's lists (shopping, to-do, or any name). 'We're out of milk' means add milk to shopping.",
+            _schema({"list": {"type": "string", "description": "shopping, to-do or another name"},
+                     "add": {"type": "string", "description": "What to add, separated by commas. Leave out to read the list."}}, ["list"]),
+        )
+        async def list_items(args: dict[str, Any]) -> dict[str, Any]:
+            name, new = str(args.get("list") or "").strip(), str(args.get("add") or "").strip()
+            name = re.sub(r"\s+list$", "", name, flags=re.I)
+            if not new:
+                return text(lists.read(name))
+            if no := locked():
+                return no
+            try:
+                return text(lists.add(split_items(new, name.lower()), name))
+            except ListError as e:
+                return error(str(e))
+
+        tools.append(list_items)
 
     if agenda is not None:
         from .agenda import AgendaError

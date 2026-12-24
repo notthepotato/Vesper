@@ -64,7 +64,7 @@ class Reply:
 
 
 class Brain:
-    def __init__(self, settings: Settings, warn_login: bool = True, alerts=None, mesh=None, agenda=None):
+    def __init__(self, settings: Settings, warn_login: bool = True, alerts=None, mesh=None, agenda=None, lists=None):
         self.s = settings
         self.s.data_dir.mkdir(parents=True, exist_ok=True)
         # Empty folder the agent runs in, so it never sees your project files or a stray CLAUDE.md.
@@ -75,7 +75,7 @@ class Brain:
         self.alerts = alerts
         self.mesh = mesh
         self.agenda = agenda
-        tools = build_tools(self.s, self.memory, alerts=alerts, mesh=mesh, agenda=agenda)
+        tools = build_tools(self.s, self.memory, alerts=alerts, mesh=mesh, agenda=agenda, lists=lists)
         self.tool_server = create_sdk_mcp_server(name=TOOL_SERVER, version="1.0.0", tools=tools)
         self.tool_names = [f"mcp__{TOOL_SERVER}__{t.name}" for t in tools]
 
