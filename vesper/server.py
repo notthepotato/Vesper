@@ -82,6 +82,21 @@ def create_app(settings: Settings, brain) -> Starlette:
             after = 0
         return JSONResponse({"events": alerts.events_after(after), "last": alerts.last_event_id})
 
+    async def mesh(request: Request) -> Response:
+        """CYBERDECK checks in here with the mesh chat and node list, and picks up messages to send."""
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        hub = getattr(brain, "mesh", None)
+        if hub is None:
+            return JSONResponse({"error": "no mesh support"}, status_code=404)
+        try:
+            body = json.loads(await request.body() or b"{}")
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "body isn't a JSON object"}, status_code=400)
+        return JSONResponse(hub.update(body))
+
     async def reset(request: Request) -> Response:
         if not authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -110,5 +125,6 @@ def create_app(settings: Settings, brain) -> Starlette:
             Route("/status", status, methods=["GET"]),
             Route("/reset", reset, methods=["POST"]),
             Route("/events", events, methods=["GET"]),
+            Route("/mesh", mesh, methods=["POST"]),
         ]
     )

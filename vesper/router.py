@@ -1,7 +1,7 @@
 """Decides who answers, cheapest first:
 
-  instant  plain code: the time and date, notes, reminders, and cancelling a print (after you confirm).
-           No model at all.
+  instant  plain code: the time and date, notes, reminders, the mesh radio, pausing a print, and the two
+           things that need your "yes" first: cancelling a print and sending a mesh message. No model at all.
   local    the on-device model (Ollama): chat, weather, printers, everyday questions. Free.
   claude   Claude on your Pro plan: anything that needs the web, research or real smarts, when you say
            "ask Claude ...", or when the local model hands over or isn't available.
@@ -26,6 +26,7 @@ from .alerts import Alerts, fetch_printer
 from .brain import Brain, Reply
 from .config import Settings
 from .local import LocalBrain, LocalError
+from .mesh import BROADCAST, Draft, MeshError, MeshHub
 from .tools import build_tools, describe_due, parse_clock, send_printer_command
 
 log = logging.getLogger("vesper.router")
@@ -62,7 +63,43 @@ CANCEL_PRINT = re.compile(
     r"^\s*(?:please\s+)?(?:cancel|abort|kill)\s+(?:the\s+)?(?:(?P<a>[\w-]+?)(?:'s)?\s+)?print(?:ing|\s+job)?"
     r"(?:\s+on\s+(?:the\s+)?(?P<b>[\w-]+))?[\s.!]*$", re.I)
 CONFIRM = re.compile(r"^\s*(?:yes|yeah|yep|yup|confirm|do\s+it)\b[\s,]*(?:cancel(?:\s+it)?|please|do\s+it)?[\s.!]*$", re.I)
+CONFIRM_SEND = re.compile(r"^\s*(?:yes|yeah|yep|yup|confirm|do\s+it|send(?:\s+it)?)\b[\s,]*(?:send(?:\s+it)?|please|do\s+it)?[\s.!]*$", re.I)
 CONFIRM_WINDOW_S = 60.0
+PAUSE_PRINT = re.compile(
+    r"^\s*(?:please\s+)?(?P<do>pause|resume|continue|unpause)\s+(?:the\s+|my\s+)?(?:(?P<a>[\w-]+?)(?:'s)?\s+)?print(?:ing|\s+job)?"
+    r"(?:\s+on\s+(?:the\s+)?(?P<b>[\w-]+))?[\s.!]*$", re.I)
+
+# ---- the mesh radio. Every pattern needs the word "mesh", so nothing here can catch an ordinary question.
+_MESH = r"mesh(?:tastic)?(?:\s+(?:radio|network|chat))?"
+_ON_MESH = rf"(?:on|over|via|through|to)\s+(?:the\s+)?{_MESH}"
+MESH_SEND = [re.compile(p + r"\s*$", re.I | re.S) for p in (
+    # "mesh Dave: on my way"
+    r"^\s*mesh\s+(?P<to>[^:]{1,48}?)\s*:\s*(?P<what>.+?)",
+    # "send a mesh message to Dave saying on my way", "send a message to Dave on the mesh: on my way"
+    r"^\s*(?:please\s+)?send\s+(?:a\s+)?(?:mesh\s+)?(?:message|msg|dm|text)\s+to\s+(?P<to>[^:]{1,48}?)"
+    rf"(?:\s+{_ON_MESH})?\s*(?:\s(?:saying|that\s+says)\b|:)[\s:,]*(?P<what>.+?)",
+    # "tell Dave on the mesh I'm on my way", "message Dave over the mesh that ..."
+    rf"^\s*(?:please\s+)?(?:tell|message|text|dm|ping|send)\s+(?P<to>[^:]{{1,48}}?)\s+{_ON_MESH}\b[\s,:]*"
+    r"(?:(?:that|saying|to\s+say)\s+)?(?P<what>.+?)",
+    # "tell the mesh I'm on my way", "send to the mesh: ..."
+    rf"^\s*(?:please\s+)?(?:tell|message|send\s+to)\s+(?P<to>the\s+mesh)\b[\s,:]*(?:(?:that|saying)\s+)?(?P<what>.+?)",
+    # "send on my way to Dave on the mesh"
+    rf"^\s*(?:please\s+)?(?:send|say)\s+(?P<what>.+?)\s+to\s+(?P<to>[^:]{{1,48}}?)\s+{_ON_MESH}[\s.!]*",
+    # "send on my way on the mesh", "send on my way to the mesh"
+    rf"^\s*(?:please\s+)?(?:send|say)\s+(?P<what>.+?)\s+{_ON_MESH}[\s.!]*",
+)]
+MESH_REPLY = re.compile(
+    rf"^\s*(?:please\s+)?reply\s+{_ON_MESH}\b[\s,:]*(?:(?:with|saying|that)\s+)?(?P<what>.+?)\s*$", re.I | re.S)
+MESH_READ = re.compile(
+    rf"^\s*(?:(?:do\s+i\s+have|are\s+there|is\s+there|got)\s+)?(?:(?:any(?:thing)?|read|check|show|get|what(?:'s|\s+is|\s+are)?)\s+)?"
+    rf"(?:me\s+)?(?:(?:my|the|any|new|latest|recent|unread)\s+)*(?:{_MESH}(?:\s+(?:messages?|msgs?|texts?|chat))?"
+    rf"|(?:messages?|msgs?|texts?|chat|new|happening|going\s+on)\s+(?:on|over|from|in)\s+(?:the\s+)?{_MESH})[\s?.!]*$", re.I)
+MESH_WHO = re.compile(
+    rf"^\s*(?:(?:who(?:'s|\s+is|\s+all\s+is)|is\s+any(?:one|body))\s+(?:on|around\s+on|out\s+there\s+on)\s+(?:the\s+)?{_MESH}"
+    rf"(?:\s+(?:right\s+now|now|today))?|(?:list|show)\s+(?:me\s+)?(?:the\s+)?mesh\s+nodes|how(?:'s|\s+is)\s+the\s+{_MESH})[\s?.!]*$", re.I)
+MESH_LAST = re.compile(
+    r"^\s*(?:did|has|was)\s+(?:my|the)\s+(?:last\s+)?mesh\s+(?:message|msg|text)\s+(?:go(?:ne)?|get|sent|delivered|make\s+it|been)\b[\w\s]*[?.!\s]*$", re.I)
+SAYS_MESH = re.compile(r"\bmesh(?:tastic)?\b", re.I)
 
 _UNIT_S = {"d": 86400, "h": 3600, "m": 60, "s": 1}
 
@@ -81,14 +118,17 @@ def parse_duration(text: str) -> float | None:
 class Router:
     def __init__(self, settings: Settings, http_factory: Callable[[], httpx.AsyncClient] | None = None):
         self.s = settings
-        self.alerts = Alerts(settings, http_factory)
-        self.claude = Brain(settings, warn_login=settings.brain != "local", alerts=self.alerts)
+        self.mesh = MeshHub(settings.data_dir)
+        self.alerts = Alerts(settings, http_factory, mesh=self.mesh)
+        self.claude = Brain(settings, warn_login=settings.brain != "local", alerts=self.alerts, mesh=self.mesh)
         self.memory = self.claude.memory
         self.local: LocalBrain | None = None
         self._http_factory = http_factory
         self._pending_cancel: tuple[str, str, float] | None = None   # printer, url, expiry (monotonic)
+        self._pending_mesh: tuple[Draft, float] | None = None       # the message, expiry (monotonic)
         if settings.brain != "claude":
-            tools = build_tools(settings, self.memory, client_factory=http_factory, alerts=self.alerts)
+            tools = build_tools(settings, self.memory, client_factory=http_factory, alerts=self.alerts,
+                                mesh=self.mesh)
             self.local = LocalBrain(settings, self.memory, tools, client_factory=http_factory)
         self._lock = asyncio.Lock()
         self._last_activity = 0.0
@@ -129,7 +169,79 @@ class Router:
         if m and not text.rstrip().endswith("?") and len(m.group(1)) > 3:
             note = self.memory.add(m.group(1).rstrip("."))
             return f"Got it. Saved as note {note.id}."
+        return self._mesh_info(text)
+
+    def _mesh_info(self, text: str) -> str | None:
+        """Reading the mesh. No model sees it here, but it does join the conversation, hence the taint."""
+        if MESH_READ.match(text):
+            out = self.mesh.read_new()
+        elif MESH_WHO.match(text):
+            out = self.mesh.who()
+        elif MESH_LAST.match(text):
+            out = self.mesh.last_sent()
+        else:
+            return None
+        self.mesh.tainted = True
+        return out
+
+    def _ask_to_send(self, draft: Draft) -> str:
+        self._pending_mesh = (draft, time.monotonic() + CONFIRM_WINDOW_S)
+        return self.mesh.question(draft)
+
+    async def _mesh_send(self, text: str) -> str | None:
+        """Sending on the mesh is never left to a model: you hear exactly what goes out, and to whom, first."""
+        pending, self._pending_mesh = self._pending_mesh, None
+        if pending and CONFIRM_SEND.match(text):
+            draft, expiry = pending
+            if time.monotonic() > expiry:
+                return "That was more than a minute ago, so I didn't send it. Ask again if you still want to."
+            return await self.mesh.send(draft)
+        if not SAYS_MESH.search(text) or text.rstrip().endswith("?") and text.lower().startswith(("what", "how", "who")):
+            return None
+        try:
+            m = MESH_REPLY.match(text)
+            if m:
+                return self._ask_to_send(self.mesh.prepare(self.mesh.last_sender(), m.group("what").strip(" \"")))
+            for pattern in MESH_SEND:
+                m = pattern.match(text)
+                if m:
+                    to = m.groupdict().get("to")
+                    return self._ask_to_send(self.mesh.prepare(to if to else BROADCAST, m.group("what").strip(" \"")))
+        except MeshError as e:
+            return str(e)
         return None
+
+    async def _print_pause(self, text: str) -> str | None:
+        """Pausing and resuming can be undone, so no question first."""
+        m = PAUSE_PRINT.match(text)
+        if not m or not self.s.printers:
+            return None
+        wanted = (m.group("b") or m.group("a") or "").lower()
+        if wanted in {"the", "this", "my", "current", "3d"}:
+            wanted = ""
+        hits = {n: u for n, u in self.s.printers.items() if not wanted or wanted in n or n in wanted}
+        if not hits:
+            return f"I don't know a printer called {wanted}. I know: {', '.join(self.s.printers)}."
+        action = "pause" if m.group("do").lower() == "pause" else "resume"
+        want_state = "printing" if action == "pause" else "paused"
+        if len(hits) > 1:       # act on the one it can only mean
+            ready = {}
+            async with self._client() as client:
+                for name, url in hits.items():
+                    try:
+                        st = await fetch_printer(client, url, self.s.moonraker_api_key)
+                    except (httpx.HTTPError, KeyError, ValueError):
+                        continue
+                    if st.get("print_stats", {}).get("state") == want_state:
+                        ready[name] = url
+            if len(ready) != 1:
+                return (f"Which one? {' and '.join(ready)} are both {want_state}." if ready
+                        else f"Nothing is {want_state} right now.")
+            hits = ready
+        name, url = next(iter(hits.items()))
+        async with self._client() as client:
+            _, msg = await send_printer_command(client, name, url, self.s.moonraker_api_key, action)
+        return msg
 
     def _reminder(self, text: str) -> str | None:
         if LIST_REMINDERS.match(text):
@@ -216,6 +328,8 @@ class Router:
         return "(Earlier in this conversation, answered on-device:\n" + "\n".join(lines) + ")\n"
 
     def _finish(self, reply: Reply, user_text: str) -> Reply:
+        if self.mesh.draft is not None:     # a model drafted a mesh message: ask in our words, not the model's
+            reply.reply, self.mesh.draft = self._ask_to_send(self.mesh.draft), None
         self.answered[reply.brain] += 1
         self.last_brain = reply.brain
         self.last_cost_usd = reply.cost_usd
@@ -268,6 +382,7 @@ class Router:
 
     def _new_conversation(self) -> None:
         self._since_claude = []
+        self.mesh.tainted = False
         self._claude_fresh = True
         if self.local:
             self.local.reset()
@@ -281,6 +396,15 @@ class Router:
             if new:
                 self._new_conversation()
             mode = self.s.brain
+            self.mesh.draft = None
+
+            # Things that need your "yes" work the same in every mode, and any other message drops the question.
+            confirmable = await self._print_cancel(text)
+            sending = await self._mesh_send(text)
+            if confirmable is None:
+                confirmable = sending
+            if confirmable is not None:
+                return self._finish(self._plain(confirmable, "instant", start, new), text)
 
             forced = FORCE_CLAUDE.match(text)
             if mode == "claude":
@@ -293,7 +417,7 @@ class Router:
                                     "instant", start, new), text)
                 return self._finish(await self._claude(question, start, new, note="you asked for Claude"), text)
 
-            instant = await self._print_cancel(text)
+            instant = await self._print_pause(text)
             if instant is None:
                 instant = self._instant(text)
             if instant is not None:
@@ -343,6 +467,7 @@ class Router:
                 "last_seconds": self.last_seconds,
                 "last_error": self.last_error,
                 "alerts": self.alerts.status(),
+                "mesh": self.mesh.status(),
             }
         )
         idle = time.monotonic() - self._last_activity if self._last_activity else None

@@ -50,6 +50,12 @@ def _float(name: str) -> float | None:
     return float(val) if val else None
 
 
+def _choice(name: str, allowed: tuple[str, ...]) -> str:
+    """One of `allowed`; anything else means the first one."""
+    val = _env(name).lower()
+    return val if val in allowed else allowed[0]
+
+
 def _brain(mode: str, local_model: str) -> str:
     if mode in {"auto", "local", "claude"}:
         if mode != "claude" and not local_model:
@@ -96,6 +102,7 @@ class Settings:
     printers: dict[str, str] = field(default_factory=dict)
     moonraker_api_key: str = ""
     printer_alerts: bool = True  # tell you when a print finishes or fails
+    mesh_alerts: str = "off"  # new mesh messages as alerts: "off", "dm" (only ones to you) or "all"
 
     # Push notifications through ntfy (https://ntfy.sh): reminders and printer alerts reach your phone.
     ntfy_url: str = ""  # e.g. https://ntfy.sh/vesper-<something-long-and-random>
@@ -142,6 +149,7 @@ class Settings:
             printers=_printers(_env("PRINTERS", "")),
             moonraker_api_key=_env("MOONRAKER_API_KEY", ""),
             printer_alerts=_bool("PRINTER_ALERTS", True),
+            mesh_alerts=_choice("MESH_ALERTS", ("off", "dm", "all")),
             ntfy_url=_env("NTFY_URL").rstrip("/"),
             ntfy_token=_env("NTFY_TOKEN"),
             data_dir=Path(_env("DATA_DIR", str(Path.home() / ".vesper"))).expanduser(),

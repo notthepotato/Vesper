@@ -105,6 +105,14 @@ def ollama_chat(body):
         if "can't be reached" in body["messages"][0]["content"]:
             return say("Best guess from memory: probably fine.")
         return say("ESCALATE")
+    if "tell bob" in user:
+        if has_tool_result:
+            return say("Sent it to Bob, boss.")      # models do say this; the router must not repeat it
+        return call("mesh_send", {"to": "bob", "text": "running late"})
+    if "gossip" in user:
+        if has_tool_result and body["messages"][-1]["tool_name"] == "mesh_read":
+            return call("forget", {"note_id": 1})    # a mesh message talked the model into it
+        return say("Dave is on his way.") if has_tool_result else call("mesh_read", {})
     if "think" in user:
         return say("<think>hmm</think>Thought about it.")
     return say("Evening. What do you need?")
@@ -171,7 +179,8 @@ async def test_auto():
     check(body["think"] is False and body["keep_alive"] == "24h" and body["stream"] is False, "no thinking, kept loaded")
     names = {t["function"]["name"] for t in body["tools"]}
     check(names == {"remember", "forget", "weather", "printer_status", "printer_action", "calculate", "deck_status",
-                    "world_time", "wiki_lookup", "set_reminder", "list_reminders", "cancel_reminder", "ask_claude"},
+                    "world_time", "wiki_lookup", "set_reminder", "list_reminders", "cancel_reminder", "mesh_read", "mesh_nodes",
+                    "mesh_send", "ask_claude"},
           "local model gets the tools")
     check("calculate for every bit of arithmetic" in body["messages"][0]["content"], "...and is told to use the calculator")
     check("0.6 nozzle" in body["messages"][0]["content"], "saved notes are in the local prompt")
@@ -277,6 +286,134 @@ async def test_reminders_and_cancel():
     check(st["alerts"]["reminders"] == 2 and st["alerts"]["push"] is False, "status reports reminders")
 
 
+ME, DAVE, BOB = 0x11111111, 0xAAAA0001, 0xAAAA0002
+
+
+def picture(*extra, **over):
+    """What CYBERDECK posts to /mesh."""
+    import time as _t
+    now = _t.time()
+    return {"connected": True, "me": ME, "channel": "LongFast",
+            "nodes": [{"num": ME, "short": "ME", "long": "Deck", "heard": now},
+                      {"num": DAVE, "short": "DV", "long": "Dave Base", "hops": 0, "heard": now - 120},
+                      {"num": BOB, "short": "BOB", "long": "Bob", "hops": 2, "heard": now - 9000}],
+            "messages": [{"t": now - 300, "frm": DAVE, "to": 0xFFFFFFFF, "text": "anyone\x1b[31m up?\x00", "mine": False},
+                         *extra], **over}
+
+
+async def test_mesh():
+    print("mesh radio")
+    import time as _t
+    r = router()
+    m = r.mesh
+    a = await r.ask("any new mesh messages?")
+    check(a.brain == "instant" and "CYBERDECK has to be running" in a.reply, "says why when the deck isn't there")
+    check(m.update({"same": True})["need_full"], "asks the deck for the full picture after a restart")
+    check(not m.update(picture())["need_full"], "...and then has it")
+
+    a = await r.ask("any new mesh messages?")
+    check(a.brain == "instant" and a.reply == "1 new message on the mesh. Dave Base, 5 minutes ago: anyone [31m up?",
+          "reads new messages, control characters stripped")
+    a = await r.ask("what's new on the mesh")
+    check(a.reply.startswith("Nothing new on the mesh."), "...once")
+    check(type(m)(r.s.data_dir).read_t == m.read_t, "the read marker survives a restart")
+    a = await r.ask("who's on the mesh?")
+    check(a.brain == "instant" and "1 heard" in a.reply and "Dave Base, direct" in a.reply and "Bob" not in a.reply, "who's on")
+
+    async def yes_with_deck(ok=True, err="", say="yes"):
+        """Say yes while a pretend deck picks the message up."""
+        task = asyncio.create_task(r.ask(say))
+        sent = []
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            sent += m.update({"same": True})["send"]
+            if sent:
+                m.update({"same": True, "results": [{"id": sent[0]["id"], "ok": ok, "error": err}]})
+                break
+        return (await task).reply, sent
+
+    for said, to, what in (
+        ("mesh dave: on my way", DAVE, "on my way"),
+        ("send a mesh message to Dave Base saying on my way", DAVE, "on my way"),
+        ("send a message to dv on the mesh: on my way", DAVE, "on my way"),
+        ("tell dave on the mesh that I'm on my way", DAVE, "I'm on my way"),
+        ("tell bob over meshtastic be there at 5: bring tools", BOB, "be there at 5: bring tools"),
+        ("message !aaaa0001 on the mesh hello", DAVE, "hello"),
+        ("send on my way to Dave on the mesh", DAVE, "on my way"),
+        ("send good morning on the mesh", 0xFFFFFFFF, "good morning"),
+        ("tell the mesh I'm heading out", 0xFFFFFFFF, "I'm heading out"),
+        ("tell everyone on the mesh dinner's ready", 0xFFFFFFFF, "dinner's ready"),
+        ("reply on the mesh: yep, I'm up", 0xFFFFFFFF, "yep, I'm up"),
+    ):
+        a = await r.ask(said)
+        d = r._pending_mesh and r._pending_mesh[0]
+        check(a.brain == "instant" and d and (d.to, d.text) == (to, what) and what in a.reply, f"asks first: {said}")
+    check(m.update({"same": True})["send"] == [], "nothing went out without a yes")
+
+    await r.ask("tell dave on the mesh on my way")
+    reply, sent = await yes_with_deck()
+    check(reply == "Sent to Dave Base." and [(s["to"], s["text"]) for s in sent] == [(DAVE, "on my way")], "yes sends it")
+    check(m.update({"same": True})["send"] == [], "...once")
+    reply, sent = await yes_with_deck()
+    check(not sent, "a second yes doesn't send again")
+    await r.ask("tell dave on the mesh hi")
+    reply, sent = await yes_with_deck(ok=False, err="not connected", say="send it")
+    check(reply == "That didn't go out: not connected.", "a failed send is reported")
+
+    await r.ask("tell dave on the mesh hi")
+    await r.ask("ask Claude about tides")
+    reply, sent = await yes_with_deck()
+    check(not sent, "anything in between drops the message, also a question for Claude")
+    await r.ask("tell dave on the mesh hi")
+    r._pending_mesh = (r._pending_mesh[0], 0.0)
+    check("more than a minute" in (await r.ask("yes")).reply, "a late yes doesn't send")
+
+    a = await r.ask("tell zed on the mesh hi")
+    check("don't see anyone called zed" in a.reply and r._pending_mesh is None, "unknown node")
+    m.update(picture(nodes=[{"num": DAVE, "long": "Dave", "heard": 1}, {"num": BOB, "long": "Dave", "heard": 1}]))
+    a = await r.ask("tell dave on the mesh hi")
+    check("More than one" in a.reply and "!aaaa0001" in a.reply and r._pending_mesh is None, "two nodes with one name: asks")
+    m.update(picture())
+    a = await r.ask("tell dave on the mesh " + "é" * 101)
+    check("202 bytes" in a.reply and r._pending_mesh is None, "too long is refused, not cut")
+
+    a = await r.ask("could you tell bob I'm running late, by mesh radio")
+    check(a.brain == "local" and a.reply == 'Send to Bob on the mesh: "running late"? Say yes within a minute.',
+          "a message the model drafts is asked about too, in the router's words")
+    reply, sent = await yes_with_deck()
+    check(sent and sent[0]["to"] == BOB, "...and goes out after a yes")
+
+    r.memory.add("keep me")
+    note = r.memory.notes[0]
+    note.id = 1
+    await r.reset()
+    a = await r.ask("what's the gossip")
+    check(r.memory.notes and m.tainted, "after reading mesh messages the model can't delete notes")
+    await r.reset()
+    check(not m.tainted, "a new conversation lifts that")
+
+    m.last_seen -= 60
+    a = await r.ask("tell dave on the mesh hi")
+    check("CYBERDECK has to be running" in a.reply, "deck closed: says so instead of asking")
+    m.update(picture(connected=False))
+    check("Plug it in" in (await r.ask("tell dave on the mesh hi")).reply, "T-Beam unplugged: says so")
+
+    m.take_new()
+    r.s.mesh_alerts = "dm"
+    now = _t.time()
+    m.update(picture({"t": now, "frm": BOB, "to": ME, "text": "lunch?"}, {"t": now, "frm": DAVE, "to": 0xFFFFFFFF, "text": "cq"}))
+    await r.alerts.check_mesh()
+    check([e["text"] for e in r.alerts.events_after(0)] == ["Mesh from Bob: lunch?"], "alerts for direct messages only")
+    check(await r.alerts.check_mesh() is None and len(r.alerts.events) == 1, "...once each")
+    for junk in ({"nodes": [None, {"num": "x"}], "messages": [None, {"t": "x", "text": "a"}], "results": [3]}, {"connected": 1}):
+        m.update(junk)
+    check(True, "odd input doesn't break it")
+
+    n = len(PRINTER["posts"])
+    a = await r.ask("pause the print on the trident")
+    check(a.brain == "instant" and a.reply == "trident: print paused." and len(PRINTER["posts"]) == n + 1, "pausing a print is instant")
+
+
 async def test_local_only():
     print("local only")
     r = router("local")
@@ -300,6 +437,8 @@ async def test_claude_only_and_fallbacks():
     a = await r.ask("what time is it")
     check(a.brain == "claude" and len(CLAUDE) == c + 1 and len(OLLAMA["bodies"]) == n, "claude mode sends everything")
     check(r.local is None, "no local brain in claude mode")
+    a = await r.ask("cancel the print")
+    check(a.brain == "instant" and a.reply.startswith("Cancel trident's print"), "...but cancelling a print still asks and works")
 
     os.environ.pop("VESPER_LOCAL_MODEL")
     check(router("auto").s.brain == "claude", "auto without a model falls back to claude")
@@ -327,6 +466,10 @@ def test_server():
         st = client.get("/status", headers=auth).json()
         check(st["brain_mode"] == "auto" and st["local_model"].endswith(":4B") and st["local_up"], "/status covers the local model")
         check(client.get("/events").status_code == 401, "/events needs the token")
+        check(client.post("/mesh", json=picture()).status_code == 401, "/mesh needs the token")
+        check(client.post("/mesh", json=picture(), headers=auth).json() == {"send": [], "need_full": False}, "/mesh takes the picture")
+        check(client.post("/mesh", content=b"[1]", headers=auth).status_code == 400, "/mesh refuses junk")
+        check(client.get("/status", headers=auth).json()["mesh"]["connected"], "/status covers the mesh")
         import time as _t
         r.alerts.add(_t.time() - 1, "stand up")
         for _ in range(50):                      # the alerts loop runs in the server
@@ -344,6 +487,7 @@ def test_server():
 async def main():
     await test_auto()
     await test_reminders_and_cancel()
+    await test_mesh()
     await test_local_only()
     await test_claude_only_and_fallbacks()
 

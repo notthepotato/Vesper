@@ -206,6 +206,10 @@ async def test_alerts(settings):
     now = datetime(2026, 12, 23, 18, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
     check(parse_clock("5pm", now).day == 24 and parse_clock("19:15", now).hour == 19, "clock times roll to the next one")
 
+    noon2 = datetime(2026, 12, 23, 14, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+    check(parse_clock("5", noon2).hour == 17 and parse_clock("1:30", noon2).hour == 1 and parse_clock("05:00", noon2).hour == 5,
+          "'at 5' in the afternoon means 5 PM")
+
     al.reminders[0].due = _t.time() - 1
     fired = await al.fire_due()
     ev = al.events_after(0)

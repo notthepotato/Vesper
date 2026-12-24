@@ -18,6 +18,7 @@ from typing import Any, Callable
 import httpx
 
 from .config import Settings
+from .mesh import MeshHub
 
 log = logging.getLogger("vesper.alerts")
 
@@ -37,7 +38,7 @@ class Reminder:
 class Event:
     id: int
     t: float
-    kind: str  # "reminder" or "printer"
+    kind: str  # "reminder", "printer" or "mesh"
     text: str
 
 
@@ -53,8 +54,10 @@ async def fetch_printer(client: httpx.AsyncClient, url: str, api_key: str = "") 
 
 
 class Alerts:
-    def __init__(self, settings: Settings, http_factory: Callable[[], httpx.AsyncClient] | None = None):
+    def __init__(self, settings: Settings, http_factory: Callable[[], httpx.AsyncClient] | None = None,
+                 mesh: MeshHub | None = None):
         self.s = settings
+        self.mesh = mesh
         self.path = settings.data_dir / "reminders.json"
         self._http_factory = http_factory
         self.reminders: list[Reminder] = []
@@ -179,11 +182,22 @@ class Alerts:
                 elif state == "cancelled":
                     await self._alert("printer", f"{name}'s print{file_part} was cancelled.", f"{name} cancelled", "x")
 
+    async def check_mesh(self) -> None:
+        """New mesh messages, if you asked to be told about them (VESPER_MESH_ALERTS)."""
+        if self.mesh is None:
+            return
+        for m in self.mesh.take_new():
+            direct = m["to"] == self.mesh.me
+            if self.s.mesh_alerts == "all" or (self.s.mesh_alerts == "dm" and direct):
+                await self._alert("mesh", f"Mesh from {self.mesh.label(m['frm'])}: {m['text']}",
+                                  "Mesh message", "satellite")
+
     async def run(self) -> None:
         """Background loop: fire reminders on time and watch the printers. Runs until cancelled."""
         while True:
             try:
                 await self.fire_due()
+                await self.check_mesh()
                 now = time.monotonic()
                 if now >= self._next_printer_check:
                     self._next_printer_check = now + PRINTER_CHECK_S

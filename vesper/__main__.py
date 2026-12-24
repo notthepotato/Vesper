@@ -11,6 +11,8 @@ from .server import create_app
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx logs every URL it opens, and some of ours are secret (the ntfy topic is a password in all but name)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = Settings.from_env()
     router = Router(settings)
     app = create_app(settings, router)

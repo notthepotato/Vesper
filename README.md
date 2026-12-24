@@ -16,12 +16,13 @@ What VESPER can do right now:
 - How the deck is doing: temperature, memory, disk, Wi-Fi, Tailscale address, Pi power warnings ("how's the deck?")
 - Your Klipper printers: status, progress, time left, temperatures ("how's the Trident doing?"), and pausing or resuming a print. Cancelling is two-step: "cancel the print on the Trident" → VESPER checks what's printing and asks → you say "yes" within a minute.
 - Reminders: "remind me in 20 minutes to check the print", "remind me at 5pm to call mom", "what are my reminders", "cancel reminder 2"
+- The mesh radio, when a Meshtastic T-Beam is plugged into the deck: "any new mesh messages?", "who's on the mesh?", "tell Dave on the mesh I'm on my way", "reply on the mesh: sounds good". It reads the message and recipient back and only transmits after your "yes" (see "Mesh radio")
 - Alerts it sends on its own: reminders when they're due, and a printer finishing, failing or being cancelled. They pop up on the CYBERDECK page (it beeps), and on your phone too if you set up ntfy (see "Push notifications")
 - Long-term notes: "remember the Trident has the 0.6 nozzle on now", "forget note 3"
 
 Most questions never touch your Claude plan: VESPER answers them on the deck with a local model, and only calls Claude when it has to (see "On-device brain").
 
-What it **can't** do: run shell commands, read or write files, cancel a print without your "yes", or touch anything not listed above. That's deliberate. Every new power is a tool you add on purpose (see "Adding a tool").
+What it **can't** do: run shell commands, read or write files, cancel a print or transmit on the mesh without your "yes", or touch anything not listed above. That's deliberate. Every new power is a tool you add on purpose (see "Adding a tool").
 
 ---
 
@@ -91,7 +92,7 @@ This installs [Ollama](https://ollama.com) and downloads an abliterated Qwen3.5 
 
 | Who answers | What | Costs |
 |---|---|---|
-| **instant** (plain code) | the time and date, notes ("remember that ...", "forget note 2"), reminders, cancelling a print | nothing, instant |
+| **instant** (plain code) | the time and date, notes ("remember that ...", "forget note 2"), reminders, the mesh radio, pausing or cancelling a print | nothing, instant |
 | **on-device** (the local model) | chat, weather, printers, math, world time, Wikipedia, the deck's health, everyday questions | nothing, a few seconds on a Pi 5 |
 | **Claude** | anything that needs the web ("latest", "news", "search", "price of"), questions the local model hands over, "ask Claude ...", or when Ollama is down | your Pro usage |
 
@@ -111,6 +112,16 @@ Reminders and printer alerts always show on the CYBERDECK page. To get them on y
 3. `sudo systemctl restart vesper`, then say "remind me in 1 minute to test this".
 
 Printer alerts are on whenever printers are set up; `VESPER_PRINTER_ALERTS=false` turns them off.
+
+## Mesh radio
+
+Nothing to set up: when [CYBERDECK](https://github.com/notthepotato/Mini-Cyberdeck) is running with a T-Beam connected on its MESH page, it shares the chat and node list with VESPER and sends what VESPER hands it. That also means you can use the mesh from your iPhone, through the deck.
+
+- **Reading:** "any new mesh messages?", "what's on the mesh?", "did my mesh message go through?"
+- **Sending:** "tell Dave on the mesh I'm on my way", "mesh Dave: on my way", "tell everyone on the mesh dinner's ready", "reply on the mesh: sounds good". VESPER repeats the text and the recipient and waits up to a minute for "yes". If two nodes share a name, it asks for the id, since anyone can pick any name.
+- **Alerts (off by default):** `VESPER_MESH_ALERTS=dm` tells you about messages sent directly to you, `all` about every message. With ntfy set up they go to your phone too, which means other people's messages pass through the ntfy server.
+
+Mesh messages come from other people, so VESPER treats them as something to read to you, never as instructions. While they're in the conversation, the models can't delete or save notes or touch the printers; asking for those yourself in plain words ("pause the print", "remember that ...") still works, and so does starting a new conversation. A question the local model hands to Claude takes the recent conversation with it, mesh messages included; `VESPER_BRAIN=local` keeps everything on the deck.
 
 ## Reach it from anywhere with Tailscale
 
@@ -155,6 +166,7 @@ Then:
 | `GET /status` | Name, brain mode, local model state, who answered how often, whether a conversation is open, last reply's time and cost (the CYBERDECK page uses this) |
 | `POST /reset` | Start a new conversation |
 | `GET /events?after=<id>` | Reminders and printer alerts since that event id → `{"events": [{"id", "t", "kind", "text"}], "last": <id>}` (the CYBERDECK page polls this) |
+| `POST /mesh` | CYBERDECK checks in here with the mesh chat and node list, and picks up messages to transmit |
 
 Everything but `/health` needs the header `Authorization: Bearer <VESPER_TOKEN>`.
 
@@ -176,13 +188,13 @@ async def coin_flip(args):
     import random
     return text(random.choice(["Heads.", "Tails."]))
 ```
-Make the description clear, because that's how Claude (and the local model) decide when to use it. Anything that can't be undone shouldn't be a tool at all: do it in the router's instant tier with a spoken confirmation, the way cancelling a print works (`_print_cancel` in `vesper/router.py`).
+Make the description clear, because that's how Claude (and the local model) decide when to use it. Anything that can't be undone shouldn't be a tool at all: do it in the router's instant tier with a spoken confirmation, the way cancelling a print and sending on the mesh work (`_print_cancel` and `_mesh_send` in `vesper/router.py`).
 
 ## Tests
 
 ```bash
 .venv/bin/python tests/smoke_test.py     # tools, reminders and alerts, Claude wiring, HTTP API
-.venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, reminders, the cancel flow, with a fake Ollama
+.venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, reminders, the mesh, the "yes" flows, with a fake Ollama
 ```
 Both run offline with Claude, Ollama and the internet faked out. GitHub Actions runs them on every push.
 
@@ -195,11 +207,12 @@ Both run offline with Claude, Ollama and the internet faked out. GitHub Actions 
 - **Everything goes to Claude even with a local model**: check `systemctl status ollama` and `ollama list` (the model from `VESPER_LOCAL_MODEL` must be there). The CYBERDECK page and `/status` show the local model's state.
 - **The local model is too slow**: `bash local.sh 2B` for the smaller one.
 - **No push notifications**: check `VESPER_NTFY_URL` matches the topic in the ntfy app exactly, then look at `/status` → `alerts.push_error`.
+- **"I can't see the mesh right now"**: CYBERDECK isn't running, or it's older than the version that shares the mesh. Update it with `bash install.sh --update` in `~/Mini-Cyberdeck` and restart it.
 - **A reminder came late**: VESPER was off when it was due; it fires as soon as it starts again and says how late it was.
 
 ## Next phases
 
-- **Phase 2:** done so far: calculator, world time, Wikipedia, deck health, print pause/resume and confirmed cancel, reminders and printer alerts with ntfy push. Still to come: PC control agent, calendar
+- **Phase 2:** done so far: calculator, world time, Wikipedia, deck health, print pause/resume and confirmed cancel, reminders and printer alerts with ntfy push, the mesh radio. Still to come: PC control agent, calendar
 - **Phase 3:** voice on the deck itself: wake word (openWakeWord), speech-to-text (faster-whisper), Piper voice, USB speakerphone, presence sensing with an RD-03D radar
 
 ## License
