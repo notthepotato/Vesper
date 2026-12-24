@@ -29,6 +29,7 @@ from .config import Settings
 from .local import LocalBrain, LocalError
 from .mesh import BROADCAST, Draft, MeshError, MeshHub
 from .tools import build_tools, describe_due, parse_clock, send_printer_command
+from .voice import Voice
 from .when import parse_span, parse_when
 
 log = logging.getLogger("vesper.router")
@@ -154,6 +155,10 @@ class Router:
             tools = build_tools(settings, self.memory, client_factory=http_factory, alerts=self.alerts,
                                 mesh=self.mesh, agenda=self.agenda)
             self.local = LocalBrain(settings, self.memory, tools, client_factory=http_factory)
+        self.voice: Voice | None = None
+        if settings.voice_on:
+            self.voice = Voice(settings, self.ask)
+            self.alerts.on_alert = self._speak_alert
         self._lock = asyncio.Lock()
         self._last_activity = 0.0
         self._claude_fresh = False      # next Claude call starts a new session
@@ -163,6 +168,10 @@ class Router:
         self.last_cost_usd: float | None = None
         self.last_seconds: float | None = None
         self.last_error: str | None = None
+
+    def _speak_alert(self, kind: str, text: str) -> None:
+        if self.voice and self.s.speak_alerts and kind != "mesh":      # strangers don't get to talk in your room
+            self.voice.announce(text)
 
     # ---- helpers ---------------------------------------------------------------
     def _now(self) -> datetime:
@@ -532,6 +541,7 @@ class Router:
                 "alerts": self.alerts.status(),
                 "mesh": self.mesh.status(),
                 "calendar": self.agenda.status(),
+                "voice": self.voice.status() if self.voice else None,
             }
         )
         idle = time.monotonic() - self._last_activity if self._last_activity else None

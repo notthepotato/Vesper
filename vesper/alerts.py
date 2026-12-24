@@ -58,6 +58,7 @@ class Alerts:
     def __init__(self, settings: Settings, http_factory: Callable[[], httpx.AsyncClient] | None = None,
                  mesh: MeshHub | None = None, agenda: Agenda | None = None):
         self.agenda = agenda
+        self.on_alert: Callable[[str, str], None] | None = None     # (kind, text): the voice says it
         self.s = settings
         self.mesh = mesh
         self.path = settings.data_dir / "reminders.json"
@@ -144,6 +145,8 @@ class Alerts:
 
     async def _alert(self, kind: str, text: str, title: str, tags: str) -> None:
         self._event(kind, text)
+        if self.on_alert:
+            self.on_alert(kind, text)
         await self.notify(text, title, tags)
 
     # ---- the loop ----------------------------------------------------------------

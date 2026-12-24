@@ -16,6 +16,7 @@ What VESPER can do right now:
 - How the deck is doing: temperature, memory, disk, Wi-Fi, Tailscale address, Pi power warnings ("how's the deck?")
 - Your Klipper printers: status, progress, time left, temperatures ("how's the Trident doing?"), and pausing or resuming a print. Cancelling is two-step: "cancel the print on the Trident" → VESPER checks what's printing and asks → you say "yes" within a minute.
 - Reminders: "remind me in 20 minutes to check the print", "remind me at 5pm to call mom", "remind me Friday at 9 to pay rent", "what are my reminders", "cancel reminder 2"
+- Talk on the deck itself: press **V** on the CYBERDECK page, or say "Hey Vesper", and it answers out loud (see "Voice on the deck")
 - Your calendar: "what's on my calendar this week?", "add dentist to my calendar Friday at 3", "what's my next event?", with a heads-up 15 minutes before. It keeps its own events and can read your Google, iCloud or Outlook calendar (see "Calendar")
 - The mesh radio, when a Meshtastic T-Beam is plugged into the deck: "any new mesh messages?", "who's on the mesh?", "tell Dave on the mesh I'm on my way", "reply on the mesh: sounds good". It reads the message and recipient back and only transmits after your "yes" (see "Mesh radio")
 - Alerts it sends on its own: reminders when they're due, and a printer finishing, failing or being cancelled. They pop up on the CYBERDECK page (it beeps), and on your phone too if you set up ntfy (see "Push notifications")
@@ -114,6 +115,24 @@ Reminders and printer alerts always show on the CYBERDECK page. To get them on y
 
 Printer alerts are on whenever printers are set up; `VESPER_PRINTER_ALERTS=false` turns them off.
 
+## Voice on the deck
+
+Plug in a USB microphone and a speaker (a USB speakerphone is easiest: one plug, and it cancels its own echo), then:
+
+```bash
+bash voice.sh          # downloads about 200 MB once, tests the microphone and speaker
+bash voice.sh off      # turns it off again
+```
+
+- **Push to talk:** press **V** on the VESPER page, wait for the beep, and talk. It notices when you've finished. V while it's talking interrupts it; V while it's listening cancels.
+- **"Hey Vesper"** (optional, off by default): "Hey Vesper, what time is it?" in one breath, or "Hey Vesper", wait for the beep, then ask.
+- When it asks you something back ("Send to Dave...? Say yes"), it listens for your answer by itself.
+- Reminders, calendar heads-ups and printer alerts are spoken too (`VESPER_SPEAK_ALERTS=false` turns that off). Mesh messages aren't, unless you ask for them.
+
+**Privacy:** the wake word, speech-to-text ([Moonshine](https://github.com/moonshine-ai/moonshine)) and the voice ([Piper](https://github.com/OHF-Voice/piper1-gpl)'s "alan") all run on the deck through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Audio never leaves it and is never saved. Only the text goes on, exactly as if you had typed it. With the wake word off, the microphone is only open after you press V.
+
+**How well it hears:** in tests with computer-made voices, "Hey Vesper" was noticed about 8 times in 10, with no false alarms in a short set of similar-sounding sentences. Real rooms will differ. Names are the hardest part, which is one more reason it reads mesh messages back before sending. Other Piper voices: put a `vits-piper-<name>` folder from [sherpa-onnx's list](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) in `~/.vesper/models` and set `VESPER_VOICE_NAME=<name>`.
+
 ## Calendar
 
 VESPER keeps its own calendar on the deck, with nothing to set up:
@@ -185,6 +204,7 @@ Then:
 | `GET /health` | Is it up? No password needed |
 | `POST /ask` | Body `{"text": "...", "new_conversation": false}` → `{"reply": "...", "brain": "instant\|local\|claude", ...}`. Add `?format=text` for plain text |
 | `GET /status` | Name, brain mode, local model state, who answered how often, whether a conversation is open, last reply's time and cost (the CYBERDECK page uses this) |
+| `GET /voice`, `POST /voice` | What the voice is doing; `{"action": "listen"}` is push to talk, `{"action": "stop"}` cancels |
 | `POST /reset` | Start a new conversation |
 | `GET /events?after=<id>` | Reminders and printer alerts since that event id → `{"events": [{"id", "t", "kind", "text"}], "last": <id>}` (the CYBERDECK page polls this) |
 | `POST /mesh` | CYBERDECK checks in here with the mesh chat and node list, and picks up messages to transmit |
@@ -216,8 +236,9 @@ Make the description clear, because that's how Claude (and the local model) deci
 ```bash
 .venv/bin/python tests/smoke_test.py     # tools, reminders and alerts, Claude wiring, HTTP API
 .venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, reminders, the mesh, the calendar, the "yes" flows, with a fake Ollama
+.venv/bin/python tests/voice_test.py     # push to talk, the wake word, follow-ups, with a pretend microphone and models
 ```
-Both run offline with Claude, Ollama and the internet faked out. GitHub Actions runs them on every push.
+They run offline with Claude, Ollama and the internet faked out. GitHub Actions runs them on every push.
 
 ## Troubleshooting
 
@@ -228,6 +249,8 @@ Both run offline with Claude, Ollama and the internet faked out. GitHub Actions 
 - **Everything goes to Claude even with a local model**: check `systemctl status ollama` and `ollama list` (the model from `VESPER_LOCAL_MODEL` must be there). The CYBERDECK page and `/status` show the local model's state.
 - **The local model is too slow**: `bash local.sh 2B` for the smaller one.
 - **Everything on a linked calendar is missing**: `/status` → `calendar.linked` says what went wrong with each link. 404 usually means the link was reset; copy it again.
+- **Voice: "no microphone found" or it never hears you**: `arecord -l` must list the microphone. Raise its level in `alsamixer` (F6 picks the card, F4 shows recording), then run `bash voice.sh` again for its test.
+- **Voice: "Device or resource busy"**: another program is using the microphone or speaker. Close it, or set `VESPER_MIC` / `VESPER_SPEAKER` to a different one.
 - **No push notifications**: check `VESPER_NTFY_URL` matches the topic in the ntfy app exactly, then look at `/status` → `alerts.push_error`.
 - **"I can't see the mesh right now"**: CYBERDECK isn't running, or it's older than the version that shares the mesh. Update it with `bash install.sh --update` in `~/Mini-Cyberdeck` and restart it.
 - **A reminder came late**: VESPER was off when it was due; it fires as soon as it starts again and says how late it was.
@@ -235,8 +258,8 @@ Both run offline with Claude, Ollama and the internet faked out. GitHub Actions 
 ## Next phases
 
 - **Phase 2:** done so far: calculator, world time, Wikipedia, deck health, print pause/resume and confirmed cancel, reminders and printer alerts with ntfy push, the mesh radio, calendar. Still to come: PC control agent
-- **Phase 3:** voice on the deck itself: wake word (openWakeWord), speech-to-text (faster-whisper), Piper voice, USB speakerphone, presence sensing with an RD-03D radar
+- **Phase 3:** voice on the deck itself is done (push to talk, wake word, spoken replies). Still to come: presence sensing with an RD-03D radar
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The Claude Agent SDK, Ollama and the local model are downloaded at install time and keep their own licenses.
+MIT, see [LICENSE](LICENSE). The Claude Agent SDK, Ollama, the local model and the voice models are downloaded at install time and keep their own licenses.

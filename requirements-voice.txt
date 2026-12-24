@@ -1,0 +1,4 @@
+# Only for talking on the deck; voice.sh installs these.
+sherpa-onnx>=1.13.8,<2    # 2.x dropped the part that turns text into sounds for Piper voices
+sentencepiece>=0.2
+numpy>=1.26

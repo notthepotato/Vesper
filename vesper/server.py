@@ -97,6 +97,24 @@ def create_app(settings: Settings, brain) -> Starlette:
             return JSONResponse({"error": "body isn't a JSON object"}, status_code=400)
         return JSONResponse(hub.update(body))
 
+    async def voice(request: Request) -> Response:
+        """Push to talk: {"action": "listen"} or {"action": "stop"}. GET says what it's doing."""
+        if not authorized(request):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        v = getattr(brain, "voice", None)
+        if v is None:
+            return JSONResponse({"error": "voice isn't set up; run voice.sh"}, status_code=404)
+        if request.method == "POST":
+            try:
+                body = json.loads(await request.body() or b"{}")
+            except ValueError:
+                body = None
+            action = body.get("action") if isinstance(body, dict) else None
+            if action not in ("listen", "stop"):
+                return JSONResponse({"error": 'send {"action": "listen"} or {"action": "stop"}'}, status_code=400)
+            getattr(v, action)()
+        return JSONResponse(v.status())
+
     async def reset(request: Request) -> Response:
         if not authorized(request):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
@@ -112,7 +130,12 @@ def create_app(settings: Settings, brain) -> Starlette:
         alerts = getattr(brain, "alerts", None)
         if alerts is not None:
             tasks.append(asyncio.create_task(alerts.run()))  # reminders and printer alerts
+        talk = getattr(brain, "voice", None)
+        if talk is not None:
+            talk.start(asyncio.get_running_loop())
         yield
+        if talk is not None:
+            await asyncio.to_thread(talk.close)
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -126,5 +149,6 @@ def create_app(settings: Settings, brain) -> Starlette:
             Route("/reset", reset, methods=["POST"]),
             Route("/events", events, methods=["GET"]),
             Route("/mesh", mesh, methods=["POST"]),
+            Route("/voice", voice, methods=["GET", "POST"]),
         ]
     )

@@ -135,7 +135,19 @@ class Settings:
     local_keep_alive: str = "24h"
     local_ctx: int = 6144  # tokens the local model can see: VESPER's tools take about 2500
 
+    # Talking on the deck itself (voice.sh sets this up)
+    voice_on: bool = False
+    wake_word: bool = False  # keep the microphone open and listen for "Hey <name>"
+    speak_alerts: bool = True  # say reminders, calendar and printer alerts out loud
+    voice: str = "en_GB-alan-medium"  # a Piper voice
+    mic: str = ""  # ALSA device; empty = find one
+    speaker: str = ""
+
     data_dir: Path = Path.home() / ".vesper"
+
+    @property
+    def models_dir(self) -> Path:
+        return self.data_dir / "models"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -173,6 +185,12 @@ class Settings:
             mesh_alerts=_choice("MESH_ALERTS", ("off", "dm", "all")),
             ntfy_url=_env("NTFY_URL").rstrip("/"),
             ntfy_token=_env("NTFY_TOKEN"),
+            voice_on=_bool("VOICE", False),
+            wake_word=_bool("WAKE_WORD", False),
+            speak_alerts=_bool("SPEAK_ALERTS", True),
+            voice=_env("VOICE_NAME", "en_GB-alan-medium"),
+            mic=_env("MIC"),
+            speaker=_env("SPEAKER"),
             data_dir=Path(_env("DATA_DIR", str(Path.home() / ".vesper"))).expanduser(),
             brain=_brain(_env("BRAIN").lower(), _env("LOCAL_MODEL")),
             local_model=_env("LOCAL_MODEL"),

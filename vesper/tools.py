@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from .mesh import MeshHub
 
 HTTP_TIMEOUT = 8.0
-USER_AGENT = "VESPER/0.5 (personal assistant; https://github.com/notthepotato/Vesper)"
+USER_AGENT = "VESPER/0.6 (personal assistant; https://github.com/notthepotato/Vesper)"
 WIKI_CHARS = 900
 
 # WMO weather codes used by Open-Meteo.
