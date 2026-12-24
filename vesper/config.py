@@ -7,8 +7,23 @@ so an existing Jarvis .env keeps working after the rename.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+_LINK = re.compile(r"^(?:https?|webcal)://", re.I)
+
+
+def parse_calendars(raw: str) -> dict[str, str]:
+    """'home=https://...ics,work=webcal://...'; a link without a name gets one. Links may contain = and commas."""
+    out: dict[str, str] = {}
+    for part in re.split(r",(?=\s*(?:[\w -]+=)?(?:https?|webcal)://)", raw):
+        part = part.strip().rstrip(",")
+        name, url = ("", part) if _LINK.match(part) else (part.partition("=")[0], part.partition("=")[2].strip())
+        if _LINK.match(url):
+            out[name.strip().lower() or f"calendar {len(out) + 1}"] = re.sub(r"^webcal://", "https://", url, flags=re.I)
+    return out
+
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 
@@ -104,6 +119,9 @@ class Settings:
     printer_alerts: bool = True  # tell you when a print finishes or fails
     mesh_alerts: str = "off"  # new mesh messages as alerts: "off", "dm" (only ones to you) or "all"
 
+    calendars: dict[str, str] = field(default_factory=dict, repr=False)  # name -> secret .ics link, read-only
+    calendar_alert_min: int = 15  # heads-up before an event; 0 = off
+
     # Push notifications through ntfy (https://ntfy.sh): reminders and printer alerts reach your phone.
     ntfy_url: str = ""  # e.g. https://ntfy.sh/vesper-<something-long-and-random>
     ntfy_token: str = ""
@@ -115,6 +133,7 @@ class Settings:
     ollama_url: str = "http://127.0.0.1:11434"
     local_timeout: float = 120.0
     local_keep_alive: str = "24h"
+    local_ctx: int = 6144  # tokens the local model can see: VESPER's tools take about 2500
 
     data_dir: Path = Path.home() / ".vesper"
 
@@ -149,6 +168,8 @@ class Settings:
             printers=_printers(_env("PRINTERS", "")),
             moonraker_api_key=_env("MOONRAKER_API_KEY", ""),
             printer_alerts=_bool("PRINTER_ALERTS", True),
+            calendars=parse_calendars(_env("CALENDARS")),
+            calendar_alert_min=int(_env("CALENDAR_ALERT_MIN", "15")),
             mesh_alerts=_choice("MESH_ALERTS", ("off", "dm", "all")),
             ntfy_url=_env("NTFY_URL").rstrip("/"),
             ntfy_token=_env("NTFY_TOKEN"),
@@ -157,5 +178,6 @@ class Settings:
             local_model=_env("LOCAL_MODEL"),
             ollama_url=_env("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/"),
             local_timeout=float(_env("LOCAL_TIMEOUT", "120")),
+            local_ctx=max(2048, int(_env("LOCAL_CTX", "6144"))),
             local_keep_alive=_env("LOCAL_KEEP_ALIVE", "24h"),
         )

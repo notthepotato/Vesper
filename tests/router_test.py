@@ -73,6 +73,9 @@ OLLAMA = {"bodies": [], "down": False, "no_tools": False}
 PRINTER = {"state": "printing", "posts": []}
 
 
+FEED = {"down": False, "ics": ""}
+
+
 def last_user(body):
     return next(m["content"] for m in reversed(body["messages"]) if m["role"] == "user")
 
@@ -128,6 +131,10 @@ def handler(request: httpx.Request) -> httpx.Response:
                                                          "model": "huihui_ai/qwen3.5-abliterated:4B"}]})
         if url.endswith("/api/chat"):
             return ollama_chat(json.loads(request.content))
+    if "cal.test" in url:
+        if FEED["down"]:
+            raise httpx.ConnectError("no route to secret-key", request=request)
+        return httpx.Response(200, content=FEED["ics"].encode())
     if "trident.test" in url:
         if request.method == "POST":
             PRINTER["posts"].append(url)
@@ -180,7 +187,7 @@ async def test_auto():
     names = {t["function"]["name"] for t in body["tools"]}
     check(names == {"remember", "forget", "weather", "printer_status", "printer_action", "calculate", "deck_status",
                     "world_time", "wiki_lookup", "set_reminder", "list_reminders", "cancel_reminder", "mesh_read", "mesh_nodes",
-                    "mesh_send", "ask_claude"},
+                    "mesh_send", "calendar_read", "calendar_add", "calendar_remove", "ask_claude"},
           "local model gets the tools")
     check("calculate for every bit of arithmetic" in body["messages"][0]["content"], "...and is told to use the calculator")
     check("0.6 nozzle" in body["messages"][0]["content"], "saved notes are in the local prompt")
@@ -414,6 +421,78 @@ async def test_mesh():
     check(a.brain == "instant" and a.reply == "trident: print paused." and len(PRINTER["posts"]) == n + 1, "pausing a print is instant")
 
 
+async def test_calendar():
+    print("calendar")
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    r = router()
+    g = r.agenda
+    n = len(OLLAMA["bodies"])
+
+    async def ask(q):
+        a = await r.ask(q)
+        check(a.brain == "instant", f"instant: {q}")
+        return a.reply
+
+    check(await ask("what's on my calendar today?") == "Nothing on your calendar today.", "empty calendar")
+    check(await ask("add dentist to my calendar tomorrow at 3") == "Added: dentist tomorrow at 3 PM.", "add, afternoon by default")
+    check(await ask("schedule lunch with Sam tomorrow from 11:30 to 1pm") == "Added: lunch with Sam tomorrow at 11:30 AM.", "'schedule ...'")
+    check([(i.end - i.start).seconds // 60 for i in g.own] == [60, 90], "lengths")
+    check(await ask("put a new event called game night on my calendar for tomorrow") == "Added: game night tomorrow all day.", "all day")
+    check(await ask("do I have anything on tomorrow?") == "Tomorrow: game night, all day; lunch with Sam, 11:30 AM; dentist, 3 PM.",
+          "read a day, in order")
+    check("When is it?" in await ask("add milk to my calendar"), "no day: asks for one")
+    check(await ask("remove the dentist appointment from my calendar") == "Removed: dentist tomorrow at 3 PM.", "remove by name")
+    check("don't have an event" in await ask("delete event 99"), "unknown event")
+    check((await r.ask("schedule a chat about tides")).brain == "local", "'schedule' without a day goes to the model")
+    check(len(type(g)(r.s).own) == 2, "saved to disk")
+    a = await ask("remind me tomorrow at 9 to call mom")
+    check("call mom" in a and any(
+        datetime.fromtimestamp(x.due, g.tz).hour == 9 and x.text == "call mom" for x in r.alerts.reminders), "reminders can have a day")
+    a = await ask("remind me to pay rent in 3 days")
+    check("pay rent" in a, "...and the older ways still work")
+
+    # a linked calendar, with a weekly repeat, one skipped week, a cancelled event and a UTC time
+    now = g.now()
+    soon = (now + timedelta(minutes=10)).astimezone(ZoneInfo("UTC"))
+    day = lambda k: (now.date() + timedelta(days=k)).strftime("%Y%m%d")  # noqa: E731
+    FEED["ics"] = "\r\n".join([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//x//EN",
+        "BEGIN:VEVENT", "UID:1", f"DTSTART;TZID=America/New_York:{day(-6)}T120000", f"DTEND;TZID=America/New_York:{day(-6)}T130000",
+        "RRULE:FREQ=WEEKLY", f"EXDATE;TZID=America/New_York:{day(8)}T120000", "SUMMARY:Class", "LOCATION:Room 4", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:2", f"DTSTART;VALUE=DATE:{day(2)}", "SUMMARY:Holiday", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:3", f"DTSTART;VALUE=DATE:{day(2)}", "SUMMARY:Gone", "STATUS:CANCELLED", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:4", f"DTSTART:{soon:%Y%m%dT%H%M%SZ}", "SUMMARY:Call", "END:VEVENT",
+        "END:VCALENDAR", ""])
+    r.s.calendars = {"home": "https://cal.test/secret-key/basic.ics"}
+    await g.refresh(force=True)
+    check(not g.errors and "Class, 9 AM, Room 4" in await ask("what do I have tomorrow"), "repeats and time zones worked out")
+    check([i.title for i in g.between(now.date() + timedelta(days=8), now.date() + timedelta(days=9))] == [], "a skipped week is skipped")
+    check([i.title for i in g.between(now.date() + timedelta(days=2), now.date() + timedelta(days=3))] == ["Holiday"], "cancelled events are left out")
+    check(g.tainted, "linked calendars count as other people's text")
+    check("linked calendar, which I can only read" in await ask("remove class from my calendar"), "linked events are read-only")
+    check((await ask("what's my next event?")).startswith("Next up: Call "), "next event")
+    await r.alerts.check_calendar()
+    await r.alerts.check_calendar()
+    ev = [e["text"] for e in r.alerts.events_after(0)]
+    check(len(ev) == 1 and ev[0].startswith("Coming up: Call in 10 minutes, at "), "heads-up before an event, once")
+
+    FEED["down"] = True
+    again = type(g)(r.s, factory)
+    await again.refresh()
+    check(again.feeds["home"] and again.errors == {"home": "ConnectError"}, "offline: uses the saved copy, link not in the error")
+    FEED["down"] = False
+    FEED["ics"] = "<html>sign in</html>"
+    await g.refresh(force=True)
+    check(g.feeds["home"] and "didn't return a calendar" in g.errors["home"], "a sign-in page doesn't wipe the calendar")
+    check((await r.status())["calendar"]["linked"] == {"home": g.errors["home"]}, "/status shows it")
+    check("secret-key" not in repr(r.s), "the link isn't in the settings' repr")
+
+    from vesper.config import parse_calendars
+    check(parse_calendars("home=webcal://a.test/x?k=1,2&b=3, https://b.test/y.ics") ==
+          {"home": "https://a.test/x?k=1,2&b=3", "calendar 2": "https://b.test/y.ics"}, "VESPER_CALENDARS parsing")
+
+
 async def test_local_only():
     print("local only")
     r = router("local")
@@ -488,6 +567,7 @@ async def main():
     await test_auto()
     await test_reminders_and_cancel()
     await test_mesh()
+    await test_calendar()
     await test_local_only()
     await test_claude_only_and_fallbacks()
 

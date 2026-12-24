@@ -16,18 +16,20 @@ import logging
 import re
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable
 from zoneinfo import ZoneInfo
 
 import httpx
 
+from .agenda import Agenda, AgendaError
 from .alerts import Alerts, fetch_printer
 from .brain import Brain, Reply
 from .config import Settings
 from .local import LocalBrain, LocalError
 from .mesh import BROADCAST, Draft, MeshError, MeshHub
 from .tools import build_tools, describe_due, parse_clock, send_printer_command
+from .when import parse_span, parse_when
 
 log = logging.getLogger("vesper.router")
 
@@ -68,6 +70,26 @@ CONFIRM_WINDOW_S = 60.0
 PAUSE_PRINT = re.compile(
     r"^\s*(?:please\s+)?(?P<do>pause|resume|continue|unpause)\s+(?:the\s+|my\s+)?(?:(?P<a>[\w-]+?)(?:'s)?\s+)?print(?:ing|\s+job)?"
     r"(?:\s+on\s+(?:the\s+)?(?P<b>[\w-]+))?[\s.!]*$", re.I)
+
+REMIND_ANY = re.compile(r"^\s*(?:please\s+)?remind\s+me\s+(?P<rest>.+?)\s*$", re.I | re.S)
+
+# ---- the calendar. If the day isn't one plain code understands, the question goes on to a model.
+_CAL = r"(?:my|the)\s+(?:calendar|schedule|agenda)"
+CAL_READ = [re.compile(p + r"\s*(?P<when>.*?)[\s?.!]*$", re.I) for p in (
+    rf"^\s*(?:what(?:'s|\s+is)|show(?:\s+me)?|read(?:\s+me)?|check|any(?:thing)?|is\s+there\s+anything)\s+(?:on\s+)?{_CAL}\b",
+    r"^\s*what\s+does\s+my\s+(?:calendar|schedule|agenda|day|week)\s+look\s+like\b",
+    r"^\s*(?:what\s+do\s+i\s+have|do\s+i\s+have\s+any(?:thing|\s+plans|\s+events|\s+appointments|\s+meetings))"
+    r"(?:\s+(?:going\s+on|planned|scheduled|coming\s+up))?(?:\s+on(?=\s+(?:today|tomorrow|this|next)))?\b",
+    r"^\s*am\s+i\s+(?:free|busy)\b",
+)]
+CAL_NEXT = re.compile(
+    rf"^\s*(?:what(?:'s|\s+is)|when(?:'s|\s+is))\s+(?:my\s+next\s+(?:event|appointment|meeting|thing)|(?:next|coming\s+up)\s+on\s+{_CAL})[\s?.!]*$", re.I)
+CAL_ADD = re.compile(r"^\s*(?:please\s+)?(?P<verb>add|put|schedule|create|book)\s+(?P<rest>.+?)\s*$", re.I | re.S)
+ON_CAL = re.compile(r"\s*\b(?:to|on|onto|in|into)\s+(?:my|the)\s+calendar\b:?", re.I)
+CAL_FILLER = re.compile(r"^\s*(?:(?:an?|the|new)\s+)*(?:calendar\s+)?(?:event|entry)\b\s*(?:(?:called|named|for)\s+)?:?\s*", re.I)
+CAL_REMOVE = re.compile(
+    r"^\s*(?:please\s+)?(?:delete|remove|cancel|take)\s+(?:event\s+(?:number\s+)?(?P<id>\d+)|"
+    r"(?:the\s+|my\s+)?(?P<name>.+?)(?:\s+(?:event|appointment))?\s+(?:from|off(?:\s+of)?)\s+(?:my|the)\s+calendar)[\s.!]*$", re.I)
 
 # ---- the mesh radio. Every pattern needs the word "mesh", so nothing here can catch an ordinary question.
 _MESH = r"mesh(?:tastic)?(?:\s+(?:radio|network|chat))?"
@@ -119,8 +141,10 @@ class Router:
     def __init__(self, settings: Settings, http_factory: Callable[[], httpx.AsyncClient] | None = None):
         self.s = settings
         self.mesh = MeshHub(settings.data_dir)
-        self.alerts = Alerts(settings, http_factory, mesh=self.mesh)
-        self.claude = Brain(settings, warn_login=settings.brain != "local", alerts=self.alerts, mesh=self.mesh)
+        self.agenda = Agenda(settings, http_factory)
+        self.alerts = Alerts(settings, http_factory, mesh=self.mesh, agenda=self.agenda)
+        self.claude = Brain(settings, warn_login=settings.brain != "local", alerts=self.alerts, mesh=self.mesh,
+                            agenda=self.agenda)
         self.memory = self.claude.memory
         self.local: LocalBrain | None = None
         self._http_factory = http_factory
@@ -128,7 +152,7 @@ class Router:
         self._pending_mesh: tuple[Draft, float] | None = None       # the message, expiry (monotonic)
         if settings.brain != "claude":
             tools = build_tools(settings, self.memory, client_factory=http_factory, alerts=self.alerts,
-                                mesh=self.mesh)
+                                mesh=self.mesh, agenda=self.agenda)
             self.local = LocalBrain(settings, self.memory, tools, client_factory=http_factory)
         self._lock = asyncio.Lock()
         self._last_activity = 0.0
@@ -162,14 +186,46 @@ class Router:
         if m:
             removed = self.memory.remove(int(m.group(1)))
             return f"Done, note {removed.id} is gone." if removed else f"There's no note {m.group(1)}."
-        reminder = self._reminder(text)
-        if reminder is not None:
-            return reminder
+        for tier in (self._reminder, self._calendar):
+            answer = tier(text)
+            if answer is not None:
+                return answer
         m = REMEMBER.match(text)
         if m and not text.rstrip().endswith("?") and len(m.group(1)) > 3:
             note = self.memory.add(m.group(1).rstrip("."))
             return f"Got it. Saved as note {note.id}."
         return self._mesh_info(text)
+
+    def _calendar(self, text: str) -> str | None:
+        if CAL_NEXT.match(text):
+            return self.agenda.say_next()
+        for pattern in CAL_READ:
+            m = pattern.match(text)
+            if m:
+                week = "week" if re.search(r"\bmy\s+week\b", text, re.I) else ""
+                span = parse_span(m.group("when") or week, self._now())
+                return self.agenda.say(*span) if span else None
+        try:
+            m = CAL_REMOVE.match(text)
+            if m:
+                return f"Removed: {self.agenda.describe(self.agenda.remove(m.group('id') or m.group('name')))}."
+            m = CAL_ADD.match(text)
+            if not m:
+                return None
+            named = bool(ON_CAL.search(m.group("rest")))
+            if not named and m.group("verb").lower() != "schedule":
+                return None
+            w = parse_when(CAL_FILLER.sub("", ON_CAL.sub(" ", m.group("rest"))), self._now())
+            if w.day is None and w.at is None:
+                return "When is it? Say it again with a day, like \"add dentist to my calendar friday at 3\"." if named else None
+            day = w.day
+            if day is None:
+                now = self._now()
+                day = now.date() if w.at > now.time() else now.date() + timedelta(days=1)
+            item = self.agenda.add(re.sub(r"^(?:an?|the|my)\s+", "", w.rest, flags=re.I), day, w.at, w.minutes)
+        except AgendaError as e:
+            return str(e)
+        return f"Added: {self.agenda.describe(item)}."
 
     def _mesh_info(self, text: str) -> str | None:
         """Reading the mesh. No model sees it here, but it does join the conversation, hence the taint."""
@@ -261,7 +317,14 @@ class Router:
                 due, what = time.time() + secs, m.group("what")
         else:
             m = REMIND_AT.match(text) or REMIND_AT_AFTER.match(text)
-            if m:
+            anything = REMIND_ANY.match(text)
+            w = parse_when(anything.group("rest"), self._now()) if anything else None
+            if w and w.day and (w.at or w.day > self._now().date()):     # "remind me friday to ...": 9 AM
+                at = datetime.combine(w.day, w.at or datetime.min.time().replace(hour=9), ZoneInfo(self.s.timezone))
+                if at <= self._now():
+                    return "That time has already passed."
+                due, what = at.timestamp(), re.sub(r"^(?:to|that|about)\s+", "", w.rest, flags=re.I)
+            elif m:
                 at = parse_clock(m.group("at"), self._now())
                 if at:
                     due, what = at.timestamp(), m.group("what")
@@ -382,7 +445,7 @@ class Router:
 
     def _new_conversation(self) -> None:
         self._since_claude = []
-        self.mesh.tainted = False
+        self.mesh.tainted = self.agenda.tainted = False
         self._claude_fresh = True
         if self.local:
             self.local.reset()
@@ -468,6 +531,7 @@ class Router:
                 "last_error": self.last_error,
                 "alerts": self.alerts.status(),
                 "mesh": self.mesh.status(),
+                "calendar": self.agenda.status(),
             }
         )
         idle = time.monotonic() - self._last_activity if self._last_activity else None

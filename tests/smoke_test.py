@@ -107,6 +107,11 @@ async def test_tools(settings):
     check("note 1" in r["content"][0]["text"], "remember saves note 1")
     check("Trident has the 0.6 nozzle" in mem.as_prompt_block(), "note shows in prompt block")
     check(MemoryStore(TMP / "mem-test.json").notes[0].text == "Trident has the 0.6 nozzle", "note persists to disk")
+    for i in range(5):
+        mem.notes.append(type(mem.notes[0])(i + 2, "x" * 100, 0.0))
+    block = mem.as_prompt_block(250)
+    check(block.startswith("(4 older notes not shown)") and "[note 6]" in block and len(block) < 300, "long note lists are cut, newest kept")
+    del mem.notes[1:]
     r = await tools["forget"]({"note_id": 1})
     check("Deleted note 1" in r["content"][0]["text"] and not mem.notes, "forget deletes it")
     r = await tools["forget"]({"note_id": 99})

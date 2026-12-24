@@ -53,7 +53,18 @@ class MemoryStore:
                 return removed
         return None
 
-    def as_prompt_block(self) -> str:
+    def as_prompt_block(self, max_chars: int | None = None) -> str:
+        """All notes, or with max_chars the newest ones that fit."""
         if not self.notes:
             return "(nothing saved yet)"
-        return "\n".join(f"- [note {n.id}] {n.text}" for n in self.notes)
+        lines = [f"- [note {n.id}] {n.text}" for n in self.notes]
+        if max_chars is not None:
+            kept, size = 0, 0
+            for line in reversed(lines):
+                size += len(line) + 1
+                if size > max_chars:
+                    break
+                kept += 1
+            if kept < len(lines):
+                lines = [f"({len(lines) - kept} older notes not shown)"] + lines[len(lines) - kept:]
+        return "\n".join(lines)

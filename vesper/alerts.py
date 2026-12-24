@@ -17,6 +17,7 @@ from typing import Any, Callable
 
 import httpx
 
+from .agenda import Agenda
 from .config import Settings
 from .mesh import MeshHub
 
@@ -38,7 +39,7 @@ class Reminder:
 class Event:
     id: int
     t: float
-    kind: str  # "reminder", "printer" or "mesh"
+    kind: str  # "reminder", "printer", "mesh" or "calendar"
     text: str
 
 
@@ -55,7 +56,8 @@ async def fetch_printer(client: httpx.AsyncClient, url: str, api_key: str = "") 
 
 class Alerts:
     def __init__(self, settings: Settings, http_factory: Callable[[], httpx.AsyncClient] | None = None,
-                 mesh: MeshHub | None = None):
+                 mesh: MeshHub | None = None, agenda: Agenda | None = None):
+        self.agenda = agenda
         self.s = settings
         self.mesh = mesh
         self.path = settings.data_dir / "reminders.json"
@@ -192,12 +194,34 @@ class Alerts:
                 await self._alert("mesh", f"Mesh from {self.mesh.label(m['frm'])}: {m['text']}",
                                   "Mesh message", "satellite")
 
+    async def check_calendar(self) -> None:
+        if self.agenda is not None:
+            for text in self.agenda.due():
+                await self._alert("calendar", f"Coming up: {text}.", "Coming up", "calendar")
+
+    async def _keep_calendars_fresh(self) -> None:
+        """On its own, so a slow calendar server never holds up a reminder."""
+        while self.agenda is not None:
+            try:
+                await self.agenda.refresh()
+            except Exception:
+                log.exception("calendar refresh failed")
+            await asyncio.sleep(30)
+
     async def run(self) -> None:
         """Background loop: fire reminders on time and watch the printers. Runs until cancelled."""
+        fresh = asyncio.create_task(self._keep_calendars_fresh())
+        try:
+            await self._loop()
+        finally:
+            fresh.cancel()
+
+    async def _loop(self) -> None:
         while True:
             try:
                 await self.fire_due()
                 await self.check_mesh()
+                await self.check_calendar()
                 now = time.monotonic()
                 if now >= self._next_printer_check:
                     self._next_printer_check = now + PRINTER_CHECK_S

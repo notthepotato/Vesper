@@ -15,7 +15,8 @@ What VESPER can do right now:
 - Wikipedia lookups for stable facts ("who was Nikola Tesla?"), so everyday questions don't need Claude
 - How the deck is doing: temperature, memory, disk, Wi-Fi, Tailscale address, Pi power warnings ("how's the deck?")
 - Your Klipper printers: status, progress, time left, temperatures ("how's the Trident doing?"), and pausing or resuming a print. Cancelling is two-step: "cancel the print on the Trident" → VESPER checks what's printing and asks → you say "yes" within a minute.
-- Reminders: "remind me in 20 minutes to check the print", "remind me at 5pm to call mom", "what are my reminders", "cancel reminder 2"
+- Reminders: "remind me in 20 minutes to check the print", "remind me at 5pm to call mom", "remind me Friday at 9 to pay rent", "what are my reminders", "cancel reminder 2"
+- Your calendar: "what's on my calendar this week?", "add dentist to my calendar Friday at 3", "what's my next event?", with a heads-up 15 minutes before. It keeps its own events and can read your Google, iCloud or Outlook calendar (see "Calendar")
 - The mesh radio, when a Meshtastic T-Beam is plugged into the deck: "any new mesh messages?", "who's on the mesh?", "tell Dave on the mesh I'm on my way", "reply on the mesh: sounds good". It reads the message and recipient back and only transmits after your "yes" (see "Mesh radio")
 - Alerts it sends on its own: reminders when they're due, and a printer finishing, failing or being cancelled. They pop up on the CYBERDECK page (it beeps), and on your phone too if you set up ntfy (see "Push notifications")
 - Long-term notes: "remember the Trident has the 0.6 nozzle on now", "forget note 3"
@@ -92,8 +93,8 @@ This installs [Ollama](https://ollama.com) and downloads an abliterated Qwen3.5 
 
 | Who answers | What | Costs |
 |---|---|---|
-| **instant** (plain code) | the time and date, notes ("remember that ...", "forget note 2"), reminders, the mesh radio, pausing or cancelling a print | nothing, instant |
-| **on-device** (the local model) | chat, weather, printers, math, world time, Wikipedia, the deck's health, everyday questions | nothing, a few seconds on a Pi 5 |
+| **instant** (plain code) | the time and date, notes ("remember that ...", "forget note 2"), reminders, the calendar, the mesh radio, pausing or cancelling a print | nothing, instant |
+| **on-device** (the local model) | chat, weather, printers, looser calendar questions, math, world time, Wikipedia, the deck's health, everyday questions | nothing, a few seconds on a Pi 5 |
 | **Claude** | anything that needs the web ("latest", "news", "search", "price of"), questions the local model hands over, "ask Claude ...", or when Ollama is down | your Pro usage |
 
 `VESPER_BRAIN` in `.env` picks the policy: `auto` (the table above), `local` (never Claude: fully offline and zero plan usage) or `claude` (Claude for everything). Restart after changing it: `sudo systemctl restart vesper`. The CYBERDECK page shows which one answered each message.
@@ -112,6 +113,26 @@ Reminders and printer alerts always show on the CYBERDECK page. To get them on y
 3. `sudo systemctl restart vesper`, then say "remind me in 1 minute to test this".
 
 Printer alerts are on whenever printers are set up; `VESPER_PRINTER_ALERTS=false` turns them off.
+
+## Calendar
+
+VESPER keeps its own calendar on the deck, with nothing to set up:
+
+- **Adding:** "add dentist to my calendar Friday at 3", "schedule lunch with Sam tomorrow from 11:30 to 1pm", "add rent to my calendar on the 1st" (no time means all day). It answers with the day and time it understood.
+- **Looking:** "what's on my calendar today?", "what do I have next week?", "am I free Saturday?", "what's my next event?"
+- **Removing:** "remove the dentist from my calendar"
+
+To have it read the calendar on your phone too, give it that calendar's private link in `.env`, then `sudo systemctl restart vesper`:
+
+```bash
+VESPER_CALENDARS=home=https://calendar.google.com/calendar/ical/.../basic.ics,family=webcal://p01-caldav.icloud.com/published/2/...
+```
+
+- **Google:** on a computer, Google Calendar → Settings → your calendar → *Integrate calendar* → **Secret address in iCal format**.
+- **iCloud:** Calendar app → Calendars → the ⓘ next to it → turn on **Public Calendar** → Share Link. iCloud only offers this as a public link: it's hard to guess, but anyone who gets it can read the calendar.
+- **Outlook:** Settings → Calendar → Shared calendars → **Publish a calendar** → the ICS link.
+
+Anyone with one of those links can read that calendar, so treat it like a password. Linked calendars are read-only, are checked every 15 minutes, and keep working offline from the last copy (in `~/.vesper/calendars`). Google can take several hours to put a new event in that link. `VESPER_CALENDAR_ALERT_MIN` sets how early the heads-up comes (0 turns it off); like reminders, it goes through ntfy if you set that up. Invitations are written by other people, so the same protection applies as for mesh messages, below.
 
 ## Mesh radio
 
@@ -194,7 +215,7 @@ Make the description clear, because that's how Claude (and the local model) deci
 
 ```bash
 .venv/bin/python tests/smoke_test.py     # tools, reminders and alerts, Claude wiring, HTTP API
-.venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, reminders, the mesh, the "yes" flows, with a fake Ollama
+.venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, reminders, the mesh, the calendar, the "yes" flows, with a fake Ollama
 ```
 Both run offline with Claude, Ollama and the internet faked out. GitHub Actions runs them on every push.
 
@@ -206,13 +227,14 @@ Both run offline with Claude, Ollama and the internet faked out. GitHub Actions 
 - **Weather says the home location isn't set**: fill in `VESPER_HOME_LAT` / `VESPER_HOME_LON`.
 - **Everything goes to Claude even with a local model**: check `systemctl status ollama` and `ollama list` (the model from `VESPER_LOCAL_MODEL` must be there). The CYBERDECK page and `/status` show the local model's state.
 - **The local model is too slow**: `bash local.sh 2B` for the smaller one.
+- **Everything on a linked calendar is missing**: `/status` → `calendar.linked` says what went wrong with each link. 404 usually means the link was reset; copy it again.
 - **No push notifications**: check `VESPER_NTFY_URL` matches the topic in the ntfy app exactly, then look at `/status` → `alerts.push_error`.
 - **"I can't see the mesh right now"**: CYBERDECK isn't running, or it's older than the version that shares the mesh. Update it with `bash install.sh --update` in `~/Mini-Cyberdeck` and restart it.
 - **A reminder came late**: VESPER was off when it was due; it fires as soon as it starts again and says how late it was.
 
 ## Next phases
 
-- **Phase 2:** done so far: calculator, world time, Wikipedia, deck health, print pause/resume and confirmed cancel, reminders and printer alerts with ntfy push, the mesh radio. Still to come: PC control agent, calendar
+- **Phase 2:** done so far: calculator, world time, Wikipedia, deck health, print pause/resume and confirmed cancel, reminders and printer alerts with ntfy push, the mesh radio, calendar. Still to come: PC control agent
 - **Phase 3:** voice on the deck itself: wake word (openWakeWord), speech-to-text (faster-whisper), Piper voice, USB speakerphone, presence sensing with an RD-03D radar
 
 ## License
