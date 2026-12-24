@@ -244,7 +244,7 @@ curl -s -X POST http://cyberdeck:8765/ask?format=text \
 
 VESPER can work your Windows or Linux PC once you run a small app on it, VESPER PC. The app connects straight to the deck: nothing goes through anyone else's server, and your PC opens no port.
 
-1. On the deck: `bash ~/Vesper/pc.sh`. It prints a **pairing code**. Keep it private, like a password.
+1. On the deck: `bash ~/Vesper/pc.sh`. It prints a **pairing code**. Keep it private, like a password. If VESPER only listens to the deck itself, it first asks to let your network in: say yes, or the PC can't connect.
 2. On Windows, download [VesperPC.exe](https://github.com/notthepotato/Vesper/releases/latest/download/VesperPC.exe) and run it. It isn't signed, so Windows may warn you: click "More info", then "Run anyway". On Linux, run `python3 pc/vesper_pc.py` from a copy of this repo (needs `python3-tk`, or add `--no-window`).
 3. Paste the code, press **Pair**, and tick **Start when I log in** if you like.
 

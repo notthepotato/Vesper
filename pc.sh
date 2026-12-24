@@ -32,12 +32,25 @@ if [ "${1:-}" = "off" ]; then
   exit 0
 fi
 
+changed=0
+# The CYBERDECK installer offers to let only the deck itself reach VESPER. The PC couldn't connect then.
+case "$(env_value VESPER_HOST)" in
+  127.* | localhost | ::1)
+    say "VESPER only listens to this deck right now, so your PC can't reach it."
+    ans=""
+    read -r -p "Let other devices on your network connect? They still need the pairing code or password. [Y/n] " ans || ans=n     # nobody there to ask
+    case "${ans:-y}" in
+      [yY]*) set_env VESPER_HOST 0.0.0.0; changed=1 ;;
+      *) say "Left as it is. Run this again when you want to connect your PC."; exit 1 ;;
+    esac ;;
+esac
 KEY="$(env_value VESPER_PC_KEY)"
 if [ -z "$KEY" ] || [ "${1:-}" = "new" ]; then
   KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
   set_env VESPER_PC_KEY "$KEY"
-  restart
+  changed=1
 fi
+if [ "$changed" = 1 ]; then restart; fi
 PORT="$(env_value VESPER_PORT)"
 # the ways to reach this deck, best first: Tailscale (works anywhere), its name, its address on this network
 CODE="$(KEY="$KEY" PORT="${PORT:-8765}" TS="$(tailscale ip -4 2>/dev/null | head -n 1 || true)" \
