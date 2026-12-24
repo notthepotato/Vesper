@@ -13,6 +13,7 @@ instead of the local model; also what you get without one). Instant answers work
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import re
 import time
@@ -551,6 +552,18 @@ class Router:
             self.local.reset()
 
     async def ask(self, user_text: str, new_conversation: bool = False) -> Reply:
+        start = time.monotonic()
+        try:
+            return await self._ask(user_text, new_conversation)
+        except OSError as e:
+            if e.errno not in (errno.ENOSPC, errno.EROFS, errno.EDQUOT, errno.EACCES, errno.EIO):
+                raise
+            log.error("couldn't save: %s", e)
+            why = {errno.ENOSPC: "the disk is full", errno.EDQUOT: "the disk is full", errno.EROFS: "the SD card has gone read-only, which "
+                   "often means it's failing"}.get(e.errno, "the disk gave an error")
+            return self._plain(f"I couldn't save that: {why}. It won't survive a restart.", "instant", start, False, error=f"disk: {e.strerror}")
+
+    async def _ask(self, user_text: str, new_conversation: bool) -> Reply:
         async with self._lock:
             start = time.monotonic()
             text = user_text.strip()

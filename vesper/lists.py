@@ -4,13 +4,10 @@
 
 from __future__ import annotations
 
-import json
-import logging
 import re
-import time
 from pathlib import Path
 
-log = logging.getLogger("vesper.lists")
+from . import store
 
 MAX_ITEMS = 200
 MAX_LISTS = 30
@@ -70,25 +67,11 @@ def _was(items: list[str]) -> str:
 class Lists:
     def __init__(self, path: Path):
         self.path = path
-        self.lists: dict[str, list[str]] = {}
         self.last = "shopping"          # what "the list" means
-        try:
-            data = json.loads(path.read_text())["lists"]
-            self.lists = {str(k): [str(i) for i in v] for k, v in data.items() if isinstance(v, list)}
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            log.warning("lists.json can't be read; keeping it aside")
-            try:
-                path.replace(path.with_suffix(f".broken-{int(time.time())}.json"))
-            except OSError:
-                pass
+        self.lists: dict[str, list[str]] = store.load(path, lambda d: {str(k): [str(i) for i in v] for k, v in d["lists"].items() if isinstance(v, list)}) or {}
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"lists": self.lists}, indent=1, ensure_ascii=False))
-        tmp.replace(self.path)
+        store.save(self.path, {"lists": self.lists})
 
     def _pick(self, said: str | None) -> str:
         """The list meant. With no name: the last one used."""

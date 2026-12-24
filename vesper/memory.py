@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from . import store
 
 MAX_NOTES = 200
 
@@ -21,20 +22,10 @@ class MemoryStore:
     def __init__(self, path: Path):
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.notes: list[Note] = []
-        if self.path.is_file():
-            try:
-                data = json.loads(self.path.read_text())
-                self.notes = [Note(**n) for n in data.get("notes", [])]
-            except (json.JSONDecodeError, TypeError):
-                # Keep the broken file around instead of silently wiping it.
-                self.path.rename(self.path.with_suffix(f".broken-{int(time.time())}.json"))
-                self.notes = []
+        self.notes: list[Note] = store.load(path, lambda d: [Note(**n) for n in d["notes"]]) or []
 
     def _save(self) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"notes": [asdict(n) for n in self.notes]}, indent=2))
-        tmp.replace(self.path)
+        store.save(self.path, {"notes": [asdict(n) for n in self.notes]})
 
     def add(self, text: str) -> Note:
         next_id = max((n.id for n in self.notes), default=0) + 1

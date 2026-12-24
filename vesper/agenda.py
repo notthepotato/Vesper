@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import os
 import time as _time
@@ -20,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from . import store
 from .config import Settings
 from .mesh import clean
 from .when import say_day, say_time
@@ -95,17 +95,7 @@ class Agenda:
 
     # ---- VESPER's own events ------------------------------------------------------
     def _load(self) -> list[Item]:
-        try:
-            rows = json.loads(self.path.read_text())["events"]
-        except FileNotFoundError:
-            return []
-        except (OSError, ValueError, KeyError, TypeError):
-            log.warning("calendar.json can't be read; keeping it aside")
-            try:
-                self.path.replace(self.path.with_suffix(f".broken-{int(_time.time())}.json"))
-            except OSError:
-                pass
-            return []
+        rows = store.load(self.path, lambda d: list(d["events"])) or []
         out = []
         for r in rows:
             try:
@@ -116,12 +106,9 @@ class Agenda:
         return out
 
     def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         rows = [{"id": i.id, "title": i.title, "start": i.start.isoformat(), "end": i.end.isoformat(),
                  "all_day": i.all_day} for i in self.own]
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"events": rows}, indent=1))
-        tmp.replace(self.path)
+        store.save(self.path, {"events": rows})
 
     def add(self, title: str, day: date, at: time | None = None, minutes: int | None = None) -> Item:
         title = clean(title, 120)

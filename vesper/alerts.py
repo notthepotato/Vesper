@@ -8,7 +8,6 @@ same topic). Reminders are saved to disk, so they survive a restart.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections import deque
@@ -18,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from . import store
 from .agenda import Agenda
 from .config import Settings
 from .mesh import MeshHub
@@ -80,19 +80,20 @@ class Alerts:
 
     # ---- storage ---------------------------------------------------------------
     def _load(self) -> None:
-        try:
-            rows = json.loads(self.path.read_text())
-            self.reminders = sorted((Reminder(int(r["id"]), float(r["due"]), str(r["text"]), str(r.get("kind", "reminder")),
-                                              str(r.get("repeat", ""))) for r in rows),
-                                    key=lambda r: r.due)
-        except (OSError, ValueError, KeyError, TypeError):
-            self.reminders = []
+        def read(rows: Any) -> list[Reminder]:
+            if not isinstance(rows, list):
+                raise ValueError("not a list")
+            out = []
+            for r in rows:
+                try:
+                    out.append(Reminder(int(r["id"]), float(r["due"]), str(r["text"]), str(r.get("kind", "reminder")), str(r.get("repeat", ""))))
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    log.warning("skipping a reminder that can't be read")       # one bad row doesn't cost you the rest
+            return sorted(out, key=lambda r: r.due)
+        self.reminders = store.load(self.path, read) or []
 
     def _save(self) -> None:
-        self.s.data_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps([asdict(r) for r in self.reminders], indent=1))
-        tmp.replace(self.path)
+        store.save(self.path, [asdict(r) for r in self.reminders])
 
     def _http(self) -> httpx.AsyncClient:
         return self._http_factory() if self._http_factory else httpx.AsyncClient(timeout=8.0)
@@ -178,7 +179,10 @@ class Alerts:
                     continue
                 self.reminders.append(replace(r, due=again))
         self.reminders.sort(key=lambda r: r.due)
-        self._save()
+        try:
+            self._save()
+        except OSError as e:            # a full disk mustn't keep them from ringing
+            log.warning("couldn't save reminders: %s", e.strerror)
         for r in due:
             late = now - r.due
             suffix = f" (I was {round(late / 60)} min late, I was offline)" if late > 120 else ""

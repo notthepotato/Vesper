@@ -170,6 +170,18 @@ Nothing to set up: when [CYBERDECK](https://github.com/notthepotato/Mini-Cyberde
 
 Mesh messages come from other people, so VESPER treats them as something to read to you, never as instructions. While they're in the conversation, the models can't delete or save notes or touch the printers; asking for those yourself in plain words ("pause the print", "remember that ...") still works, and so does starting a new conversation. A question the local model hands to Claude takes the recent conversation with it, mesh messages included; `VESPER_BRAIN=local` keeps everything on the deck.
 
+## Back it up
+
+SD cards wear out. This puts your notes, reminders, lists, calendar and settings in one file in your home folder:
+
+```bash
+cd ~/Vesper && bash backup.sh
+```
+
+Copy that file to another computer, and keep it private: your VESPER password, Claude login token and calendar links are in it. On a fresh card, run `install.sh`, then `bash backup.sh --restore ~/vesper-backup-....tgz`. Whatever was there before is kept next to it. The language model and voices aren't in the file; `local.sh` and `voice.sh` download them again.
+
+A battery that dies while VESPER is saving is fine without a backup: each file is swapped in whole, and the version before it stays as `.json.bak`. That also means something you just deleted stays in the `.bak` until the next change.
+
 ## Reach it from anywhere with Tailscale
 
 Tailscale puts your phone and the deck on a private network, so VESPER works on cellular without opening anything on your router. **Don't port-forward 8765.** Set `VESPER_HOST=0.0.0.0` in `.env` for this.
@@ -242,6 +254,7 @@ Make the description clear, because that's how Claude (and the local model) deci
 
 ```bash
 .venv/bin/python tests/smoke_test.py     # tools, reminders and alerts, Claude wiring, HTTP API
+.venv/bin/python tests/store_test.py     # power cuts, damaged files, a full disk, backup and restore
 .venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, reminders, the mesh, the calendar, the "yes" flows, with a fake Ollama
 .venv/bin/python tests/voice_test.py     # push to talk, the wake word, follow-ups, with a pretend microphone and models
 ```
