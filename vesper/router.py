@@ -6,7 +6,8 @@
   claude   Claude on your Pro plan: anything that needs the web, research or real smarts, when you say
            "ask Claude ...", or when the local model hands over or isn't available.
 
-VESPER_BRAIN picks the policy: auto (the above), local (never Claude) or claude (always Claude).
+VESPER_BRAIN picks the policy: auto (the above), local (never Claude) or claude (Claude
+instead of the local model; also what you get without one). Instant answers work in all three.
 """
 
 from __future__ import annotations
@@ -486,7 +487,7 @@ class Router:
                 return self._finish(self._plain(confirmable, "instant", start, new), text)
 
             forced = FORCE_CLAUDE.match(text)
-            if mode == "claude":
+            if forced and mode == "claude":
                 return self._finish(await self._claude(text, start, new), text)
             if forced:
                 question = forced.group(1).strip() or text
@@ -503,6 +504,9 @@ class Router:
                 instant = self._instant(text)
             if instant is not None:
                 return self._finish(self._plain(instant, "instant", start, new), text)
+
+            if mode == "claude":
+                return self._finish(await self._claude(text, start, new), text)
 
             if mode == "auto" and NEEDS_WEB.search(text):
                 return self._finish(await self._claude(text, start, new, note="needs the web"), text)

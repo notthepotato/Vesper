@@ -96,11 +96,11 @@ This installs [Ollama](https://ollama.com) and downloads an abliterated Qwen3.5 
 
 | Who answers | What | Costs |
 |---|---|---|
-| **instant** (plain code) | the time and date, notes ("remember that ...", "forget note 2"), reminders, the calendar, the mesh radio, pausing or cancelling a print | nothing, instant |
+| **instant** (plain code) | the time and date, notes ("remember that ...", "forget note 2"), timers, reminders, "good morning", the calendar, the mesh radio, pausing or cancelling a print | nothing, instant |
 | **on-device** (the local model) | chat, weather, printers, looser calendar questions, math, world time, Wikipedia, the deck's health, everyday questions | nothing, a few seconds on a Pi 5 |
 | **Claude** | anything that needs the web ("latest", "news", "search", "price of"), questions the local model hands over, "ask Claude ...", or when Ollama is down | your Pro usage |
 
-`VESPER_BRAIN` in `.env` picks the policy: `auto` (the table above), `local` (never Claude: fully offline and zero plan usage) or `claude` (Claude for everything). Restart after changing it: `sudo systemctl restart vesper`. The CYBERDECK page shows which one answered each message.
+`VESPER_BRAIN` in `.env` picks the policy: `auto` (the table above), `local` (never Claude: fully offline and zero plan usage) or `claude` (Claude instead of the local model, which is also what you get before running `local.sh`). Instant answers work in all three. Restart after changing it: `sudo systemctl restart vesper`. The CYBERDECK page shows which one answered each message.
 
 Notes for the Pi:
 - The 4B model needs about 3.5 GB of RAM and generates roughly 5 words a second on a Pi 5; the 2B is about twice as fast and a bit less smart. The model stays loaded (`VESPER_LOCAL_KEEP_ALIVE`, default 24 h) and VESPER warms it up at start, so only the very first answer after boot is slow.
