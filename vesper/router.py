@@ -32,6 +32,7 @@ from .lists import Lists
 from .local import LocalBrain, LocalError
 from .mesh import BROADCAST, Draft, MeshError, MeshHub
 from . import everyday, timers
+from .pc import ASK_FIRST, Job, PCError, PCHub, SAYS_PC, parse as parse_pc
 from .briefing import MORNING, briefing
 from .tools import build_tools, describe_due, parse_clock, send_printer_command
 from .voice import Voice
@@ -76,6 +77,7 @@ CONFIRM = re.compile(r"^\s*(?:yes|yeah|yep|yup|confirm|do\s+it)\b[\s,]*(?:cancel
 CONFIRM_SEND = re.compile(r"^\s*(?:yes|yeah|yep|yup|confirm|do\s+it|send(?:\s+it)?)\b[\s,]*(?:send(?:\s+it)?|please|do\s+it)?[\s.!]*$", re.I)
 REFUSE = re.compile(r"^\s*(?:no|nope|nah|don'?t|do\s+not|never\s*mind|cancel(?:\s+(?:it|that))?|stop|wait|forget\s+it)\b[\s,]*"
                     r"(?:thanks|thank\s+you|don'?t|send(?:\s+it)?|(?:never\s*mind|cancel)(?:\s+(?:it|that))?|it|that|do\s+it)?[\s.!]*$", re.I)
+CONFIRM_RUN = re.compile(r"^\s*(?:yes|yeah|yep|yup|confirm|do\s+it|run\s+it)\b[\s,]*(?:run(?:\s+it)?|please|do\s+it)?[\s.!]*$", re.I)
 CONFIRM_WINDOW_S = 60.0
 CLEAR_REMINDERS = re.compile(r"^\s*(?:please\s+)?(?:cancel|delete|remove|clear)\s+(?:all\s+(?:of\s+)?)?(?:my\s+|the\s+)?reminders[\s.!]*$", re.I)
 CANCEL_ALARM = re.compile(r"^\s*(?:please\s+)?(?:cancel|delete|remove|stop|turn\s+off)\s+(?:the\s+|my\s+)?alarm[\s.!]*$", re.I)
@@ -161,8 +163,9 @@ class Router:
         self.agenda = Agenda(settings, http_factory)
         self.alerts = Alerts(settings, http_factory, mesh=self.mesh, agenda=self.agenda)
         self.lists = Lists(settings.data_dir / "lists.json")
+        self.pc = PCHub(settings.pc_key, settings.data_dir)
         self.claude = Brain(settings, warn_login=settings.brain != "local", alerts=self.alerts, mesh=self.mesh,
-                            agenda=self.agenda, lists=self.lists)
+                            agenda=self.agenda, lists=self.lists, pc=self.pc)
         self.memory = self.claude.memory
         self.local: LocalBrain | None = None
         self._http_factory = http_factory
@@ -170,13 +173,15 @@ class Router:
         self._pending_mesh: tuple[Draft, float] | None = None       # the message, expiry (monotonic)
         if settings.brain != "claude":
             tools = build_tools(settings, self.memory, client_factory=http_factory, alerts=self.alerts,
-                                mesh=self.mesh, agenda=self.agenda, lists=self.lists)
+                                mesh=self.mesh, agenda=self.agenda, lists=self.lists, pc=self.pc)
             self.local = LocalBrain(settings, self.memory, tools, client_factory=http_factory)
         self.voice: Voice | None = None
         if settings.voice_on:
             self.voice = Voice(settings, self.ask)
             self.alerts.on_alert = self._speak_alert
         self._pending_clear: tuple[str, float] | None = None    # what "yes" empties: a list, or "" for all reminders; expiry
+        self._pending_pc: tuple[Job, float] | None = None       # what "yes" does on the PC, expiry
+        self._private = False           # the reply holds what a PC command printed: keep it out of every model
         self._lock = asyncio.Lock()
         self._last_activity = 0.0
         self._claude_fresh = False      # next Claude call starts a new session
@@ -479,6 +484,45 @@ class Router:
         what = f" {fname}" if fname else ""
         return f"Cancel {name}'s print{what}? That can't be undone. Say yes within a minute to confirm."
 
+    def _ask_pc(self, job: Job) -> str:
+        self._pending_pc = (job, time.monotonic() + CONFIRM_WINDOW_S)
+        return self.pc.question(job)
+
+    async def _do_pc(self, job: Job) -> tuple[bool, str]:
+        self._private = job.action == "run"
+        return await self.pc.do(job)
+
+    async def _pc_control(self, text: str) -> str | None:
+        """Your PC, in plain words. Anything that could lose work, and every command, is asked about first."""
+        pending, self._pending_pc = self._pending_pc, None
+        if pending and CONFIRM_RUN.match(text):
+            job, until = pending
+            if time.monotonic() > until:
+                return "That was more than a minute ago, so I didn't do it. Ask again if you still want to."
+            return (await self._do_pc(job))[1]
+        job = parse_pc(text)
+        if job is None:
+            return None
+        named = bool(SAYS_PC.search(text)) or job.action == "run"
+        if not self.pc.online and not named:
+            return None         # "open the pod bay doors" is just conversation
+        if job.action == "wake":
+            return self.pc.wake()
+        if job.action in ("maybe open", "open or run"):
+            opened, said = await self._do_pc(Job("open", job.target))
+            if opened or self.pc.why_not():
+                return said
+            if job.action == "maybe open":
+                return None
+            job = Job("run", job.target)
+        try:
+            self.pc.prepare(job.action, job.target)
+        except PCError as e:
+            return str(e)
+        if job.action in ASK_FIRST:
+            return self._ask_pc(job)
+        return (await self._do_pc(job))[1]
+
     def _client(self) -> httpx.AsyncClient:
         return self._http_factory() if self._http_factory else httpx.AsyncClient(timeout=8.0)
 
@@ -494,18 +538,21 @@ class Router:
     def _finish(self, reply: Reply, user_text: str) -> Reply:
         if self.mesh.draft is not None:     # a model drafted a mesh message: ask in our words, not the model's
             reply.reply, self.mesh.draft = self._ask_to_send(self.mesh.draft), None
+        if self.pc.draft is not None:       # the same for something on the PC
+            reply.reply, self.pc.draft = self._ask_pc(self.pc.draft), None
         self.answered[reply.brain] += 1
         self.last_brain = reply.brain
         self.last_cost_usd = reply.cost_usd
         self.last_seconds = reply.seconds
         self.last_error = reply.error
         self._last_activity = time.monotonic()
+        said = "(ran it on the PC; what it printed was shown to the user only)" if self._private else reply.reply
         if reply.brain == "claude":
             self._since_claude = []
         else:
-            self._since_claude.append((user_text, reply.reply))
+            self._since_claude.append((user_text, said))
         if self.local and not reply.error:
-            self.local.add_exchange(f"[{self._stamp()}] {user_text}", reply.reply)
+            self.local.add_exchange(f"[{self._stamp()}] {user_text}", said)
         return reply
 
     def _plain(self, text: str, brain: str, start: float, new: bool, error: str | None = None) -> Reply:
@@ -551,10 +598,11 @@ class Router:
         if self.local:
             self.local.reset()
 
-    async def ask(self, user_text: str, new_conversation: bool = False) -> Reply:
+    async def ask(self, user_text: str, new_conversation: bool = False, near: bool = True) -> Reply:
+        """near: asked on the deck itself or over an encrypted link; see pc.is_near."""
         start = time.monotonic()
         try:
-            return await self._ask(user_text, new_conversation)
+            return await self._ask(user_text, new_conversation, near)
         except OSError as e:
             if e.errno not in (errno.ENOSPC, errno.EROFS, errno.EDQUOT, errno.EACCES, errno.EIO):
                 raise
@@ -563,7 +611,7 @@ class Router:
                    "often means it's failing"}.get(e.errno, "the disk gave an error")
             return self._plain(f"I couldn't save that: {why}. It won't survive a restart.", "instant", start, False, error=f"disk: {e.strerror}")
 
-    async def _ask(self, user_text: str, new_conversation: bool) -> Reply:
+    async def _ask(self, user_text: str, new_conversation: bool, near: bool = True) -> Reply:
         async with self._lock:
             start = time.monotonic()
             text = user_text.strip()
@@ -572,13 +620,14 @@ class Router:
             if new:
                 self._new_conversation()
             mode = self.s.brain
-            self.mesh.draft = None
+            self.mesh.draft = self.pc.draft = None
+            self.pc.near, self._private = near, False
 
             # Things that need your "yes" work the same in every mode, and any other message drops the question.
-            if REFUSE.match(text) and (self._pending_cancel or self._pending_mesh or self._pending_clear):
+            if REFUSE.match(text) and (self._pending_cancel or self._pending_mesh or self._pending_clear or self._pending_pc):
                 sending_it = self._pending_mesh is not None
                 self._pending_cancel = self._pending_mesh = None
-                self._pending_clear = None
+                self._pending_clear = self._pending_pc = None
                 return self._finish(self._plain("Okay, I didn't send it." if sending_it else "Okay, I left it alone.", "instant", start, new), text)
             confirmable = self._clear(text)
             printing = await self._print_cancel(text)
@@ -587,6 +636,11 @@ class Router:
             sending = await self._mesh_send(text)
             if confirmable is None:
                 confirmable = sending
+            on_pc = await self._pc_control(text) if confirmable is None else None
+            if confirmable is None:
+                confirmable = on_pc
+            else:
+                self._pending_pc = None
             if confirmable is not None:
                 return self._finish(self._plain(confirmable, "instant", start, new), text)
 
@@ -658,6 +712,7 @@ class Router:
                 "alerts": self.alerts.status(),
                 "mesh": self.mesh.status(),
                 "calendar": self.agenda.status(),
+                "pc": self.pc.status(),
                 "voice": self.voice.status() if self.voice else None,
             }
         )

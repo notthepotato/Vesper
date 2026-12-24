@@ -26,10 +26,12 @@ jobs:
         run: python tests/router_test.py
       - name: Saved data and backups
         run: python tests/store_test.py
+      - name: PC control, from a question to the PC and back
+        run: python tests/pc_test.py && python tests/pc_agent_test.py
       - name: Timer tests
         run: python tests/timers_test.py
 
       - name: Voice test (pretend microphone, speaker and models)
         run: python tests/voice_test.py
       - name: Shell scripts parse
-        run: bash -n install.sh && bash -n login.sh && bash -n local.sh && bash -n voice.sh && shellcheck -S warning voice.sh backup.sh
+        run: bash -n install.sh && bash -n login.sh && bash -n local.sh && bash -n voice.sh && shellcheck -S warning voice.sh backup.sh pc.sh

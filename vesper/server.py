@@ -16,10 +16,12 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 from .config import Settings
+from .pc import is_near
 
 log = logging.getLogger("vesper.server")
 
 MAX_TEXT_CHARS = 4000
+MAX_PC_BYTES = 64_000
 
 
 def create_app(settings: Settings, brain) -> Starlette:
@@ -56,7 +58,11 @@ def create_app(settings: Settings, brain) -> Starlette:
         if len(text) > MAX_TEXT_CHARS:
             return JSONResponse({"error": f"text over {MAX_TEXT_CHARS} characters"}, status_code=413)
 
-        result = await brain.ask(text, new_conversation=new)
+        where = {}
+        if "near" in inspect.signature(brain.ask).parameters:
+            forwarded = any(h in request.headers for h in ("x-forwarded-for", "forwarded", "cf-connecting-ip"))
+            where["near"] = is_near(request.client.host if request.client else "", forwarded)
+        result = await brain.ask(text, new_conversation=new, **where)
         if request.query_params.get("format") == "text":
             return PlainTextResponse(result.reply)
         return JSONResponse(asdict(result))
@@ -96,6 +102,27 @@ def create_app(settings: Settings, brain) -> Starlette:
         if not isinstance(body, dict):
             return JSONResponse({"error": "body isn't a JSON object"}, status_code=400)
         return JSONResponse(hub.update(body))
+
+    async def pc(request: Request) -> Response:
+        """VESPER PC asks here for something to do. Signed with its own key, both ways, instead of the token."""
+        hub = getattr(brain, "pc", None)
+        if hub is None or not hub.key:
+            return JSONResponse({"error": "PC control isn't set up; run pc.sh"}, status_code=404)
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_PC_BYTES:
+                return JSONResponse({"error": "too big"}, status_code=413)
+        try:
+            body = hub.check(raw, request.headers.get("x-vesper-sign", ""))
+        except PermissionError:
+            return JSONResponse({"error": "wrong pairing code"}, status_code=403)
+        except TimeoutError:
+            return JSONResponse({"error": "the clocks on the PC and the deck differ by over 5 minutes"}, status_code=409)
+        except (ValueError, KeyError, TypeError):
+            return JSONResponse({"error": "bad request"}, status_code=400)
+        out = await hub.poll(body, request.client.host if request.client else "")
+        return Response(out, media_type="application/json", headers={"X-Vesper-Sign": hub.seal(str(body["nonce"]), out)})
 
     async def voice(request: Request) -> Response:
         """Push to talk: {"action": "listen"} or {"action": "stop"}. GET says what it's doing."""
@@ -147,6 +174,7 @@ def create_app(settings: Settings, brain) -> Starlette:
             Route("/ask", ask, methods=["POST"]),
             Route("/status", status, methods=["GET"]),
             Route("/reset", reset, methods=["POST"]),
+            Route("/pc", pc, methods=["POST"]),
             Route("/events", events, methods=["GET"]),
             Route("/mesh", mesh, methods=["POST"]),
             Route("/voice", voice, methods=["GET", "POST"]),

@@ -24,12 +24,13 @@ What VESPER can do right now:
 - Talk on the deck itself: press **V** on the CYBERDECK page, or say "Hey Vesper", and it answers out loud (see "Voice on the deck")
 - Your calendar: "what's on my calendar this week?", "add dentist to my calendar Friday at 3", "what's my next event?", with a heads-up 15 minutes before. It keeps its own events and can read your Google, iCloud or Outlook calendar (see "Calendar")
 - The mesh radio, when a Meshtastic T-Beam is plugged into the deck: "any new mesh messages?", "who's on the mesh?", "tell Dave on the mesh I'm on my way", "reply on the mesh: sounds good". It reads the message and recipient back and only transmits after your "yes" (see "Mesh radio")
+- Your PC: "lock my PC", "open Discord", "volume up", "next song", "how's my PC doing?", "shut down my PC", "run the command ipconfig on my PC" (see "Your PC")
 - Alerts it sends on its own: reminders when they're due, and a printer finishing, failing or being cancelled. They pop up on the CYBERDECK page (it beeps), and on your phone too if you set up ntfy (see "Push notifications")
 - Long-term notes: "remember the Trident has the 0.6 nozzle on now", "forget note 3"
 
 Most questions never touch your Claude plan: VESPER answers them on the deck with a local model, and only calls Claude when it has to (see "On-device brain").
 
-What it **can't** do: run shell commands, read or write files, cancel a print or transmit on the mesh without your "yes", or touch anything not listed above. That's deliberate. Every new power is a tool you add on purpose (see "Adding a tool").
+What it **can't** do: run commands or touch files on the deck, or cancel a print, transmit on the mesh, or run a command on your PC without your "yes", or touch anything not listed above. That's deliberate. Every new power is a tool you add on purpose (see "Adding a tool").
 
 ---
 
@@ -226,9 +227,10 @@ Then:
 | `GET /voice`, `POST /voice` | What the voice is doing; `{"action": "listen"}` is push to talk, `{"action": "stop"}` cancels |
 | `POST /reset` | Start a new conversation |
 | `GET /events?after=<id>` | Reminders and printer alerts since that event id → `{"events": [{"id", "t", "kind", "text"}], "last": <id>}` (the CYBERDECK page polls this) |
+| `POST /pc` | VESPER PC asks here for something to do (signed with the pairing key, not the token) |
 | `POST /mesh` | CYBERDECK checks in here with the mesh chat and node list, and picks up messages to transmit |
 
-Everything but `/health` needs the header `Authorization: Bearer <VESPER_TOKEN>`.
+Everything but `/health` and `/pc` needs the header `Authorization: Bearer <VESPER_TOKEN>`.
 
 Quick test from another computer on your Tailscale network:
 ```bash
@@ -237,6 +239,35 @@ curl -s -X POST http://cyberdeck:8765/ask?format=text \
   -H "Content-Type: application/json" \
   -d '{"text":"how are my printers doing?"}'
 ```
+
+## Your PC
+
+VESPER can work your Windows or Linux PC once you run a small app on it, VESPER PC. The app connects straight to the deck: nothing goes through anyone else's server, and your PC opens no port.
+
+1. On the deck: `bash ~/Vesper/pc.sh`. It prints a **pairing code**. Keep it private, like a password.
+2. On Windows, download [VesperPC.exe](https://github.com/notthepotato/Vesper/releases/latest/download/VesperPC.exe) and run it. It isn't signed, so Windows may warn you: click "More info", then "Run anyway". On Linux, run `python3 pc/vesper_pc.py` from a copy of this repo (needs `python3-tk`, or add `--no-window`).
+3. Paste the code, press **Pair**, and tick **Start when I log in** if you like.
+
+| Say | What happens |
+|---|---|
+| "lock my PC", "put my PC to sleep" | Right away |
+| "open Discord", "open youtube.com on my PC" | Opens anything in the Start menu, or a website |
+| "volume up", "set the volume to 30", "mute my PC" | Right away |
+| "pause the music", "next song" | Presses the media keys |
+| "how's my PC doing?" | Memory, disk space and uptime |
+| "wake up my PC" | Wake-on-LAN: needs the PC to have connected over your home network before, and Wake-on-LAN turned on in its settings |
+| "close Discord" | Asks you first, then closes its window like clicking the X, so it can still ask about unsaved work |
+| "shut down my PC", "restart my PC" | Asks you first, then waits 30 seconds (a minute on Linux). "Cancel the shutdown" stops it |
+| "run the command ipconfig on my PC" | Shows you the command and waits for your yes. PowerShell on Windows, bash on Linux |
+
+**Commands** are what give it full control, and they're off until you tick **Allow commands** in the app. Then you can also ask in plain words ("free up space on my PC") and the model suggests one command for you to approve. Read it before you say yes: it runs as you, and the local model can get commands wrong.
+
+**What keeps it safe**
+- Commands only run when you ask, and say yes, on the deck itself or over Tailscale. Anyone who overhears your `VESPER_TOKEN` on plain Wi-Fi still can't run one.
+- Every message between the deck and the PC is signed with the pairing key, so nobody can fake or replay one. They aren't encrypted unless they go over Tailscale, so someone on your home network could read them.
+- What a command prints is shown to you and never given to a model, so it can't reach Claude. Your *question* can still go to Claude if the local model hands it over; `VESPER_BRAIN=local` stops that.
+- After VESPER reads you mesh messages or a linked calendar, models can't use the PC until a new conversation.
+- **Pause** in the app stops everything, and closing it disconnects. `bash pc.sh new` makes old codes useless, and `bash pc.sh off` turns it all off.
 
 ## Adding a tool
 
@@ -256,6 +287,7 @@ Make the description clear, because that's how Claude (and the local model) deci
 .venv/bin/python tests/smoke_test.py     # tools, reminders and alerts, Claude wiring, HTTP API
 .venv/bin/python tests/store_test.py     # power cuts, damaged files, a full disk, backup and restore
 .venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, reminders, the mesh, the calendar, the "yes" flows, with a fake Ollama
+.venv/bin/python tests/pc_test.py        # PC control end to end; pc_agent_test.py tests the PC app itself (also on Windows)
 .venv/bin/python tests/voice_test.py     # push to talk, the wake word, follow-ups, with a pretend microphone and models
 ```
 They run offline with Claude, Ollama and the internet faked out. GitHub Actions runs them on every push.
@@ -273,11 +305,12 @@ They run offline with Claude, Ollama and the internet faked out. GitHub Actions 
 - **Voice: "Device or resource busy"**: another program is using the microphone or speaker. Close it, or set `VESPER_MIC` / `VESPER_SPEAKER` to a different one.
 - **No push notifications**: check `VESPER_NTFY_URL` matches the topic in the ntfy app exactly, then look at `/status` → `alerts.push_error`.
 - **"I can't see the mesh right now"**: CYBERDECK isn't running, or it's older than the version that shares the mesh. Update it with `bash install.sh --update` in `~/Mini-Cyberdeck` and restart it.
+- **"I can't reach your PC"**: open VESPER PC and read the line at the top. "Can't reach the deck" usually means it's on another network: use Tailscale on both, then run `bash pc.sh` again for a code with the new address.
 - **A reminder came late**: VESPER was off when it was due; it fires as soon as it starts again and says how late it was.
 
 ## Next phases
 
-- **Phase 2:** done so far: calculator, world time, Wikipedia, deck health, print pause/resume and confirmed cancel, reminders and printer alerts with ntfy push, the mesh radio, calendar. Still to come: PC control agent
+- **Phase 2:** done so far: calculator, world time, Wikipedia, deck health, print pause/resume and confirmed cancel, reminders and printer alerts with ntfy push, the mesh radio, calendar, PC control
 - **Phase 3:** voice on the deck itself is done (push to talk, wake word, spoken replies). Still to come: presence sensing with an RD-03D radar
 
 ## License

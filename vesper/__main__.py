@@ -20,7 +20,8 @@ def main() -> None:
         "%s listening on %s:%d (brain=%s, claude=%s, local=%s)",
         settings.name, settings.host, settings.port, settings.brain, settings.model, settings.local_model or "-",
     )
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="warning")
+    uvicorn.run(app, host=settings.host, port=settings.port, log_level="warning",
+                timeout_graceful_shutdown=5)     # long enough for the PC's open question to end by itself
 
 
 if __name__ == "__main__":

@@ -22,10 +22,12 @@ from .config import Settings
 from .deckinfo import deck_status
 from .memory import MemoryStore
 from .mesh import MeshError, clean
+from .pc import ASK_FIRST, PCError, looks_like_address
 from .timers import describe, first_due, repeat_days
 from .when import parse_span, parse_when
 
 if TYPE_CHECKING:
+    from .pc import PCHub
     from .agenda import Agenda
     from .lists import Lists
     from .alerts import Alerts
@@ -126,6 +128,7 @@ def build_tools(
     mesh: "MeshHub | None" = None,
     agenda: "Agenda | None" = None,
     lists: "Lists | None" = None,
+    pc: "PCHub | None" = None,
 ) -> list[SdkMcpTool]:
     """Create the tool list. client_factory exists so tests can fake the network. Reminder tools need `alerts`."""
 
@@ -651,6 +654,41 @@ def build_tools(
             return text("Drafted, not sent. The user is being asked to confirm it now.")
 
         tools += [mesh_read, mesh_nodes, mesh_send]
+
+    if pc is not None and pc.key:
+
+        @tool(
+            "pc_control",
+            "Control the user's PC, only when they ask. lock, sleep, status; open an app (target: its name); volume "
+            "(target: up, down, mute or 0-100); media (target: play, next or previous). close (target: app), shutdown, "
+            "restart and run (target: one exact PowerShell command, or a shell command on Linux) are only drafted: the "
+            "user sees them and says yes first.",
+            _schema(
+                {
+                    "action": {"type": "string", "enum": ["lock", "sleep", "status", "open", "volume", "media", "close",
+                                                          "shutdown", "restart", "run"]},
+                    "target": {"type": "string", "description": "App name, level or command, if the action needs one"},
+                },
+                ["action"],
+            ),
+        )
+        async def pc_control(args: dict[str, Any]) -> dict[str, Any]:
+            if no := locked():
+                return no
+            action = str(args.get("action") or "")
+            try:
+                job = pc.prepare(action, str(args.get("target") or ""))
+            except PCError as e:
+                return error(str(e))
+            # a web address picked by a model can carry anything out of the conversation, so you see it first
+            if action in ASK_FIRST or (action == "open" and not re.fullmatch(r"[\w .+&'()-]+", job.target)) or \
+                    (action == "open" and looks_like_address(job.target)):
+                pc.draft = job
+                return text("Drafted, not done. The user is being asked to confirm it now.")
+            ok, said = await pc.do(job)
+            return text(said) if ok else error(said)
+
+        tools.append(pc_control)
 
     return tools
 

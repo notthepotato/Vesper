@@ -1,0 +1,66 @@
+name: VESPER PC
+
+# Tests the Windows app on real Windows and builds it. A new VERSION in pc/vesper_pc.py on master becomes a release.
+on:
+  push:
+    paths: ["pc/**", "tests/pc_agent_test.py", ".github/workflows/pc.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test it on this PC, opening and closing Notepad for real
+        run: python tests/pc_agent_test.py --desktop
+        env:
+          PYTHONUTF8: "1"
+      - run: pip install pyinstaller==6.* pillow
+      - run: pyinstaller --onefile --windowed --name VesperPC pc/vesper_pc.py
+      - name: The built app opens its window and closes again
+        shell: pwsh
+        run: |
+          $env:VESPER_PC_SELFTEST = "1"
+          $env:VESPER_PC_DIR = "$env:RUNNER_TEMP\vesper-pc"
+          $p = Start-Process dist\VesperPC.exe -PassThru
+          for ($i = 0; $i -lt 60 -and -not (Get-Process VesperPC -ErrorAction SilentlyContinue | ? MainWindowTitle -eq "VESPER PC"); $i++) { Start-Sleep -Milliseconds 250 }
+          Start-Sleep -Milliseconds 300
+          python -c "from PIL import ImageGrab; ImageGrab.grab().save('window.png')"
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "it never closed" }
+          if ($p.ExitCode) { throw "exit code $($p.ExitCode)" }
+          if ($i -ge 60) { throw "the window never opened" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VesperPC
+          path: |
+            dist/VesperPC.exe
+            window.png
+
+  release:
+    needs: windows
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: VesperPC
+      - name: Release it, if this version isn't out yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="pc-v$(sed -n 's/^VERSION = "\(.*\)"/\1/p' pc/vesper_pc.py)"
+          if gh release view "$v" >/dev/null 2>&1; then echo "$v is already out"; exit 0; fi
+          (cd dist && sha256sum VesperPC.exe) | tee sum.txt
+          gh release create "$v" dist/VesperPC.exe --target "$GITHUB_SHA" --title "VESPER PC ${v#pc-v}" \
+            --notes "The app that lets VESPER on your cyberdeck control your PC. Setup: https://github.com/notthepotato/Vesper#your-pc
+
+          SHA-256: $(cut -d' ' -f1 sum.txt)"

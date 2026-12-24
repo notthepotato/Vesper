@@ -143,6 +143,8 @@ class Settings:
     mic: str = ""  # ALSA device; empty = find one
     speaker: str = ""
 
+    pc_key: str = field(default="", repr=False)  # shared with VESPER PC on your computer; pc.sh makes it
+
     data_dir: Path = Path.home() / ".vesper"
 
     @property
@@ -191,6 +193,7 @@ class Settings:
             voice=_env("VOICE_NAME", "en_GB-alan-medium"),
             mic=_env("MIC"),
             speaker=_env("SPEAKER"),
+            pc_key=_env("PC_KEY"),
             data_dir=Path(_env("DATA_DIR", str(Path.home() / ".vesper"))).expanduser(),
             brain=_brain(_env("BRAIN").lower(), _env("LOCAL_MODEL")),
             local_model=_env("LOCAL_MODEL"),
