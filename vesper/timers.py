@@ -139,6 +139,9 @@ SNOOZE = re.compile(
     rf"^\s*(?:snooze(?:\s+(?:it|that|this))?|remind\s+me\s+again)(?:\s+(?:for|in)?\s*(?P<len>{LENGTH.pattern})|\s+later)?[\s.!]*$", re.I)
 REMIND = re.compile(_PLEASE + r"(?:set\s+(?:a\s+)?reminder(?:\s+for\s+me)?|remind\s+me)\s+(?P<rest>.+?)\s*$", re.I | re.S)
 CANCEL_NAMED = re.compile(_PLEASE + r"(?:cancel|delete|remove|stop)\s+(?:the\s+|my\s+)?(?P<name>(?!next\b|last\b|all\b)[\w' -]+?)\s+reminder[\s.!]*$", re.I)
+ALARMS = ("wake up", "alarm")        # what as_reminder calls them
+ALARM = re.compile(_PLEASE + r"(?:wake\s+me(?:\s+up)?\s+(?P<wake>(?:at|in|tomorrow|every|on)\b.+?)|(?:set|make|create)\s+(?:an?\s+|my\s+)?alarm\s+(?P<alarm>(?:for|at|in|tomorrow|every|on)\b.+?))[\s.!]*$", re.I)
+WHICH_TIMERS = re.compile(r"^\s*(?:what|which)\s+timers\s+(?:are|do\s+i\s+have)\b[\w\s]*[?.!\s]*$", re.I)
 _FILLER = re.compile(r"\b(?:a|an|the|my|me|new|another|timer|for|of|called|named|to|please|minute|length)\b", re.I)
 
 
@@ -162,9 +165,24 @@ def _left(r: "Reminder") -> str:
     return f"{say_length(max(1, r.due - time.time()))} left on the {_title(r)}"
 
 
+def as_reminder(text: str) -> str:
+    """"Set an alarm for 6:30 tomorrow" and "wake me up at 7" are reminders in other words."""
+    m = ALARM.match(text)
+    if not m:
+        return text
+    when = m.group("wake") or m.group("alarm")
+    # nobody wakes up at 7 PM: a bare hour means the morning, unless it's an alarm for some time today
+    if m.group("wake") or re.search(rf"\b(?:tomorrow|every|weekdays?|{'|'.join(_DAYS)})\b", when, re.I):
+        when = re.sub(r"(?<![\d:])((?:[4-9]|1[01])(?::\d\d)?)(?![\d:]|\s*(?:[ap]\.?m|hours?|min|in\s+the\s+(?:after|eve)|tonight))", r"\1 am", when, count=1, flags=re.I)
+    when = re.sub(r"^(?:for|at)?\s*(?=\d)", "" if re.match(r"(?:for\s+)?\d[\d:]*\s*(?:hours?|min)", when, re.I) else "at ", when)
+    if re.match(LENGTH.pattern, when, re.I):
+        when = "in " + when
+    return f"remind me {when} to {'wake up' if m.group('wake') else 'alarm'}"
+
+
 def answer(text: str, alerts: "Alerts", tz: str) -> str | None:
     """The reply, or None if this isn't about a timer, a repeat or a snooze."""
-    said = digits(text)
+    said = as_reminder(digits(text))
     return _timer(said, alerts) or _snooze(said, alerts, tz) or _repeat(said, alerts, tz) or _cancel_named(said, alerts)
 
 
@@ -187,6 +205,8 @@ def _timer(text: str, alerts: "Alerts") -> str | None:
         for r in hits:
             alerts.cancel(r.id)
         return f"Stopped the {_title(hits[0])}." if len(hits) == 1 else f"Stopped {len(hits)} timers."
+    if WHICH_TIMERS.match(text):
+        text = "show my timers"
     if m := TIMER_LEFT.match(text):
         word, name = m.group("word") or m.group("word2"), (m.group("a") or m.group("b") or "").strip()
         running = _timers(alerts)
@@ -203,6 +223,9 @@ def _timer(text: str, alerts: "Alerts") -> str | None:
     span = LENGTH.search(rest)
     name = _FILLER.sub(" ", LENGTH.sub(" ", rest))
     name = re.sub(r"\s+", " ", name).strip(" ,.-")
+    if not span and (bare_number := re.fullmatch(rf"(\d{{1,3}}|{_WORDNUM})", name, re.I)):      # "set a timer for five"
+        rest, name = digits(f"{bare_number.group(1)} minutes"), ""
+        span = LENGTH.search(rest)
     if not span:
         if name:
             return None
@@ -279,7 +302,7 @@ def _repeat(text: str, alerts: "Alerts", tz: str) -> str | None:
     except ValueError as err:
         return str(err).capitalize() + "."
     from .tools import describe_due
-    return f"Reminder set {say_repeat(repeat)}, next {describe_due(r.due, tz)}: {r.text}. Say \"cancel reminder {r.id}\" to stop it."
+    return f"{'Alarm' if r.text in ALARMS else 'Reminder'} set {say_repeat(repeat)}, next {describe_due(r.due, tz)}: {r.text}. Say \"cancel reminder {r.id}\" to stop it."
 
 
 def _cancel_named(text: str, alerts: "Alerts") -> str | None:

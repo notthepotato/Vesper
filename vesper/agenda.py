@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import time as _time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
@@ -141,6 +141,50 @@ class Agenda:
         return item
 
     def remove(self, which: str) -> Item:
+        item = self.find(which)
+        self.own.remove(item)
+        self._save()
+        return item
+
+    def move(self, which: str, day: date | None, at: time | None) -> Item:
+        """To another day, another time or both. What isn't said stays as it was."""
+        item = self.find(which)
+        length = item.end - item.start
+        all_day = item.all_day and at is None
+        start = datetime.combine(day or item.start.date(), at or item.start.time(), self.tz)
+        if (start.date() < self.now().date()) if all_day else (start < self.now()):
+            raise AgendaError("That time has already passed.")
+        end = start + (timedelta(hours=1) if item.all_day and not all_day else length)
+        moved = replace(item, start=start, end=end, all_day=all_day)
+        self.own[self.own.index(item)] = moved
+        self._save()
+        return moved
+
+    def about(self, name: str) -> list[Item]:
+        """Upcoming events with this in their name, linked calendars included."""
+        want = clean(name).lower()
+        return [i for i in self.items() if i.end >= self.now() and want and want in i.title.lower()]
+
+    def say_about(self, name: str) -> str | None:
+        hits = self.about(name)
+        if not hits:
+            return None
+        if any(i.calendar for i in hits[:3]):
+            self.tainted = True
+        return "; ".join(self.describe(i) for i in hits[:3]) + "."
+
+    def say_free(self, day: date, at: time, minutes: int | None) -> str:
+        a = datetime.combine(day, at, self.tz)
+        b = a + timedelta(minutes=minutes or 60)
+        hits = [i for i in self.items() if i.start < b and i.end > a]
+        when = f"{say_day(day, self.now().date())} at {say_time(at)}"
+        if not hits:
+            return f"You're free {when}." + self._broken()
+        if any(i.calendar for i in hits):
+            self.tainted = True
+        return f"Around {when} you have " + "; ".join(self.describe(i, day=False) for i in hits[:4]) + "."
+
+    def find(self, which: str) -> Item:
         """By number, or by a name that fits exactly one of VESPER's own upcoming events."""
         which = which.strip()
         if which.isdigit():
@@ -155,8 +199,6 @@ class Agenda:
             raise AgendaError(f"I don't have an event {'number ' if which.isdigit() else 'called '}{clean(which, 60)}.")
         if len(hits) > 1:
             raise AgendaError("Which one? " + "; ".join(f"number {i.id}, {self.describe(i)}" for i in hits[:5]) + ".")
-        self.own.remove(hits[0])
-        self._save()
         return hits[0]
 
     # ---- linked calendars ---------------------------------------------------------------

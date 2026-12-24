@@ -29,7 +29,7 @@ from .brain import Brain, Reply
 from .config import Settings
 from .local import LocalBrain, LocalError
 from .mesh import BROADCAST, Draft, MeshError, MeshHub
-from . import timers
+from . import everyday, timers
 from .briefing import MORNING, briefing
 from .tools import build_tools, describe_due, parse_clock, send_printer_command
 from .voice import Voice
@@ -72,7 +72,11 @@ CANCEL_PRINT = re.compile(
     r"(?:\s+on\s+(?:the\s+)?(?P<b>[\w-]+))?[\s.!]*$", re.I)
 CONFIRM = re.compile(r"^\s*(?:yes|yeah|yep|yup|confirm|do\s+it)\b[\s,]*(?:cancel(?:\s+it)?|please|do\s+it)?[\s.!]*$", re.I)
 CONFIRM_SEND = re.compile(r"^\s*(?:yes|yeah|yep|yup|confirm|do\s+it|send(?:\s+it)?)\b[\s,]*(?:send(?:\s+it)?|please|do\s+it)?[\s.!]*$", re.I)
+REFUSE = re.compile(r"^\s*(?:no|nope|nah|don'?t|do\s+not|never\s*mind|cancel(?:\s+(?:it|that))?|stop|wait|forget\s+it)\b[\s,]*"
+                    r"(?:thanks|thank\s+you|don'?t|send(?:\s+it)?|(?:never\s*mind|cancel)(?:\s+(?:it|that))?|it|that|do\s+it)?[\s.!]*$", re.I)
 CONFIRM_WINDOW_S = 60.0
+CLEAR_REMINDERS = re.compile(r"^\s*(?:please\s+)?(?:cancel|delete|remove|clear)\s+(?:all\s+(?:of\s+)?)?(?:my\s+|the\s+)?reminders[\s.!]*$", re.I)
+CANCEL_ALARM = re.compile(r"^\s*(?:please\s+)?(?:cancel|delete|remove|stop|turn\s+off)\s+(?:the\s+|my\s+)?alarm[\s.!]*$", re.I)
 PAUSE_PRINT = re.compile(
     r"^\s*(?:please\s+)?(?P<do>pause|resume|continue|unpause)\s+(?:the\s+|my\s+)?(?:(?P<a>[\w-]+?)(?:'s)?\s+)?print(?:ing|\s+job)?"
     r"(?:\s+on\s+(?:the\s+)?(?P<b>[\w-]+))?[\s.!]*$", re.I)
@@ -96,6 +100,11 @@ CAL_FILLER = re.compile(r"^\s*(?:(?:an?|the|new)\s+)*(?:calendar\s+)?(?:event|en
 CAL_REMOVE = re.compile(
     r"^\s*(?:please\s+)?(?:delete|remove|cancel|take)\s+(?:event\s+(?:number\s+)?(?P<id>\d+)|"
     r"(?:the\s+|my\s+)?(?P<name>.+?)(?:\s+(?:event|appointment))?\s+(?:from|off(?:\s+of)?)\s+(?:my|the)\s+calendar)[\s.!]*$", re.I)
+# These three only count when an event has that name; otherwise the question goes on.
+CAL_WHEN = re.compile(r"^\s*(?:when(?:'s|\s+is)|what\s+time(?:'s|\s+is))\s+(?:my|the)\s+(?P<name>.+?)[\s?.!]*$", re.I)
+CAL_CANCEL = re.compile(r"^\s*(?:please\s+)?(?:cancel|delete|remove)\s+(?:(?:my|the)\s+)?(?P<name>.+?)[\s.!]*$", re.I)
+CAL_MOVE = re.compile(r"^\s*(?:please\s+)?(?:move|reschedule|change|push)\s+(?:(?:my|the)\s+)?(?P<name>.+?)\s+to\s+(?P<when>.+?)[\s.!]*$", re.I)
+_KIND_OF_EVENT = re.compile(r"\s+(?:event|appointment|meeting)$", re.I)
 
 # ---- the mesh radio. Every pattern needs the word "mesh", so nothing here can catch an ordinary question.
 _MESH = r"mesh(?:tastic)?(?:\s+(?:radio|network|chat))?"
@@ -164,6 +173,7 @@ class Router:
         if settings.voice_on:
             self.voice = Voice(settings, self.ask)
             self.alerts.on_alert = self._speak_alert
+        self._pending_clear = 0.0       # until when "yes" deletes every reminder (monotonic)
         self._lock = asyncio.Lock()
         self._last_activity = 0.0
         self._claude_fresh = False      # next Claude call starts a new session
@@ -208,7 +218,26 @@ class Router:
         if m and not text.rstrip().endswith("?") and len(m.group(1)) > 3:
             note = self.memory.add(m.group(1).rstrip("."))
             return f"Got it. Saved as note {note.id}."
-        return self._mesh_info(text)
+        return self._mesh_info(text) or everyday.answer(text, self._now())
+
+    def _named_event(self, text: str) -> str | None:
+        """"When is my dentist appointment", "move the dentist to 4": if there's an event by that name."""
+        m = CAL_WHEN.match(text) or CAL_CANCEL.match(text) or CAL_MOVE.match(text)
+        if not m:
+            return None
+        name = m.group("name")
+        if not self.agenda.about(name):
+            name = _KIND_OF_EVENT.sub("", name)
+        if not self.agenda.about(name):
+            return None
+        if m.re is CAL_WHEN:
+            return self.agenda.say_about(name)
+        if m.re is CAL_CANCEL:
+            return f"Removed: {self.agenda.describe(self.agenda.remove(name))}."
+        w = parse_when(re.sub(r"^(?=\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\.?)?$)", "at ", m.group("when")), self._now())
+        if (w.day is None and w.at is None) or w.rest:
+            return None
+        return f"Moved: {self.agenda.describe(self.agenda.move(name, w.day, w.at))}."
 
     def _calendar(self, text: str) -> str | None:
         if CAL_NEXT.match(text):
@@ -218,8 +247,15 @@ class Router:
             if m:
                 week = "week" if re.search(r"\bmy\s+week\b", text, re.I) else ""
                 span = parse_span(m.group("when") or week, self._now())
+                if span is None and re.match(r"\s*am\s+i\b", text, re.I):
+                    w = parse_when(m.group("when"), self._now())
+                    if w.at and not w.rest:
+                        return self.agenda.say_free(w.day or self._now().date(), w.at, w.minutes)
                 return self.agenda.say(*span) if span else None
         try:
+            named = self._named_event(text)
+            if named:
+                return named
             m = CAL_REMOVE.match(text)
             if m:
                 return f"Removed: {self.agenda.describe(self.agenda.remove(m.group('id') or m.group('name')))}."
@@ -236,7 +272,10 @@ class Router:
             if day is None:
                 now = self._now()
                 day = now.date() if w.at > now.time() else now.date() + timedelta(days=1)
-            item = self.agenda.add(re.sub(r"^(?:an?|the|my)\s+", "", w.rest, flags=re.I), day, w.at, w.minutes)
+            title = re.sub(r"^(?:an?|the|my)\s+", "", w.rest, flags=re.I)
+            if w.part and title:
+                title += f" ({w.part})"         # no exact time, so it's an all-day event that says when
+            item = self.agenda.add(title, day, w.at, w.minutes)
         except AgendaError as e:
             return str(e)
         return f"Added: {self.agenda.describe(item)}."
@@ -314,6 +353,15 @@ class Router:
         return msg
 
     def _reminder(self, text: str) -> str | None:
+        if CANCEL_ALARM.match(text):
+            hits = [r for r in self.alerts.reminders if r.text in timers.ALARMS]
+            if len(hits) > 1:
+                return "Which one? " + " ".join(f"Reminder {r.id} {timers.describe(r, self.s.timezone)}." for r in hits)
+            if not hits:
+                return "There's no alarm set."
+            self.alerts.cancel(hits[0].id)
+            return "Alarm cancelled."
+        text = timers.as_reminder(text)
         return self._remind(text) or self._remind(timers.digits(text))      # "in twenty minutes" is "in 20 minutes"
 
     def _remind(self, text: str) -> str | None:
@@ -335,9 +383,15 @@ class Router:
         else:
             m = REMIND_AT.match(text) or REMIND_AT_AFTER.match(text)
             anything = REMIND_ANY.match(text)
-            w = parse_when(anything.group("rest"), self._now()) if anything else None
-            if w and w.day and (w.at or w.day > self._now().date()):     # "remind me friday to ...": 9 AM
-                at = datetime.combine(w.day, w.at or datetime.min.time().replace(hour=9), ZoneInfo(self.s.timezone))
+            # "in the morning" is the next one there is
+            said = re.sub(r"^in\s+the\s+(?=(?:morning|afternoon|evening)\b)", "this " if self._now().hour < 8 else "tomorrow ",
+                          anything.group("rest"), flags=re.I) if anything else ""
+            w = parse_when(said, self._now()) if anything else None
+            if w and w.day is None and w.at and re.search(r"\b(?:noon|midnight)\b", said, re.I):
+                w.day = self._now().date() + timedelta(days=w.at <= self._now().time())
+            if w and w.day and (w.at or w.part or w.day > self._now().date()):     # "remind me friday to ...": 9 AM
+                hour = {"afternoon": 14, "evening": 18, "tonight": 20, "night": 21}.get(w.part, 9)
+                at = datetime.combine(w.day, w.at or datetime.min.time().replace(hour=hour), ZoneInfo(self.s.timezone))
                 if at <= self._now():
                     return "That time has already passed."
                 due, what = at.timestamp(), re.sub(r"^(?:to|that|about)\s+", "", w.rest, flags=re.I)
@@ -352,7 +406,23 @@ class Router:
         except ValueError as e:
             return str(e).capitalize() + "."
         push = " I'll ping your phone too." if self.s.ntfy_url else ""
-        return f"Reminder set {describe_due(rem.due, self.s.timezone)}: {rem.text}.{push}"
+        return f"{'Alarm' if rem.text in timers.ALARMS else 'Reminder'} set {describe_due(rem.due, self.s.timezone)}: {rem.text}.{push}"
+
+    def _clear_reminders(self, text: str) -> str | None:
+        until, self._pending_clear = self._pending_clear, 0.0
+        mine = [r for r in self.alerts.reminders if r.kind == "reminder"]
+        if until and CONFIRM.match(text):
+            if time.monotonic() > until:
+                return "That was more than a minute ago, so I didn't delete anything. Ask again if you still want to."
+            for r in mine:
+                self.alerts.cancel(r.id)
+            return f"Deleted {len(mine)} reminder{'s' if len(mine) != 1 else ''}."
+        if not CLEAR_REMINDERS.match(text):
+            return None
+        if not mine:
+            return "No reminders waiting."
+        self._pending_clear = time.monotonic() + CONFIRM_WINDOW_S
+        return f"Delete {'all ' + str(len(mine)) + ' reminders' if len(mine) > 1 else 'your one reminder'}? Say yes within a minute."
 
     async def _print_cancel(self, text: str) -> str | None:
         """Cancelling a print is never left to a model: you ask, VESPER checks, you confirm within a minute."""
@@ -479,7 +549,15 @@ class Router:
             self.mesh.draft = None
 
             # Things that need your "yes" work the same in every mode, and any other message drops the question.
-            confirmable = await self._print_cancel(text)
+            if REFUSE.match(text) and (self._pending_cancel or self._pending_mesh or self._pending_clear):
+                sending_it = self._pending_mesh is not None
+                self._pending_cancel = self._pending_mesh = None
+                self._pending_clear = 0.0
+                return self._finish(self._plain("Okay, I didn't send it." if sending_it else "Okay, I left it alone.", "instant", start, new), text)
+            confirmable = self._clear_reminders(text)
+            printing = await self._print_cancel(text)
+            if confirmable is None:
+                confirmable = printing
             sending = await self._mesh_send(text)
             if confirmable is None:
                 confirmable = sending

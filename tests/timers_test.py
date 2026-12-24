@@ -148,9 +148,58 @@ async def test_router():
     DOWN = False
 
 
+async def test_everyday():
+    """Ordinary requests that used to go to the model, or came out wrong."""
+    r = Router(Settings.from_env())
+
+    async def says(text, *parts, no=()):
+        a = await r.ask(text)
+        check(a.brain == "instant" and all(p in a.reply for p in parts) and not any(p in a.reply for p in no), f"{text!r} -> {a.reply}")
+
+    r.alerts.reminders.clear()
+    r.agenda.own.clear()
+    await says("remind me tomorrow morning to call mom", "9:00 AM: call mom.")
+    await says("remind me friday afternoon to call the bank", "2:00 PM: call the bank.")
+    await says("remind me at noon to eat lunch", "12:00 PM", "eat lunch.")
+    await says("wake me up at 7", "Alarm set", "7:00 AM")
+    await says("cancel my alarm", "Alarm cancelled.")
+    await says("set an alarm for 6:30 tomorrow", "Alarm set", "6:30 AM")
+    await says("wake me up every weekday at 6", "every weekday", "6:00 AM")
+    await says("delete all my reminders", "Delete all", "yes")
+    await says("no", "left it alone")
+    check(len(r.alerts.reminders) == 5, "no means no")
+    await says("delete all my reminders", "Delete all")
+    await says("yes", "Deleted 5")
+    await says("set a timer for five", "5 minutes")
+    await says("what timers are running", "left on the 5 minute timer")
+    check(len(r.alerts.reminders) == 1, "timers aren't reminders")
+
+    await says("schedule a meeting tomorrow from 2 to 3", "meeting tomorrow at 2 PM")
+    m = r.agenda.own[0]
+    check((m.end - m.start).total_seconds() == 3600, "2 to 3 is an hour")
+    await says("add party to my calendar in 3 days from 6 to 8", "at 6 PM")
+    check((r.agenda.own[1].end - r.agenda.own[1].start).total_seconds() == 7200, "6 to 8 is two hours")
+    await says("am I free tomorrow at 2:30pm", "you have meeting")
+    await says("am I free tomorrow at 10 am", "You're free tomorrow at 10 AM")
+    await says("when is my party", "party", "at 6 PM")
+    await says("move the meeting to 4", "Moved: meeting tomorrow at 4 PM")
+    await says("cancel my meeting", "Removed: meeting")
+    check((await r.ask("when is my flight")).brain != "instant", "no event by that name: not ours to answer")
+
+    from vesper.everyday import answer as exact
+    day = datetime(2026, 3, 10, 12, tzinfo=NY)
+    for q, want in (("what's 18% of 64", "11.52."), ("what is 12 times 9", "108."), ("2 + 2 * 3", "8."), ("how many days until christmas", "290 days."),
+                    ("how long until march 11", "1 day."), ("what day is july 4th", "Saturday, July 4.")):
+        check((exact(q, day) or "").startswith(want), f"{q} -> {exact(q, day)}")
+    for q in ("555-1234", "12/25", "2026-12-24", "what is love", "how much is that", "what is 5 miles in km", "42"):
+        check(exact(q, day) is None, f"{q!r} isn't a sum")
+    check(exact("flip a coin", day) in ("Heads.", "Tails.") and 1 <= int(exact("roll a d20", day)[:-1]) <= 20, "a coin and a die")
+
+
 if __name__ == "__main__":
     test_words()
     test_repeats()
     asyncio.run(test_alerts())
     asyncio.run(test_router())
+    asyncio.run(test_everyday())
     print(f"\nAll {PASS} checks passed.")

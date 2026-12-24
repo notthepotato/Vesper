@@ -26,12 +26,14 @@ MONTH_DAY = re.compile(rf"\b(?:on\s+|for\s+)?(?:the\s+)?({_MON})\.?\s+(?:the\s+)
 DAY_MONTH = re.compile(rf"\b(?:on\s+|for\s+)?(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MON})\b(?:,?\s+(\d{{4}})\b)?", re.I)
 NTH = re.compile(r"\b(?:on\s+|for\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)\b", re.I)
 IN_DAYS = re.compile(rf"\bin\s+({_NUM})\s+(day|week)s?\b", re.I)
-RELATIVE = re.compile(r"\b(?:on\s+|for\s+)?(the\s+day\s+after\s+tomorrow|today|tonight|tomorrow)\b", re.I)
+_PART = r"(?:\s+(morning|afternoon|evening|night)\b)?"
+RELATIVE = re.compile(rf"\b(?:on\s+|for\s+)?(the\s+day\s+after\s+tomorrow|today|tonight|tomorrow|this(?=\s+(?:morning|afternoon|evening)\b))\b{_PART}", re.I)
 # "wed", "sat" and "sun" are words too ("call Sun City"), so they need an "on" or "this" in front
 WEEKDAY = re.compile(rf"\b(?:on\s+|for\s+)?(?:(this|next|coming)\s+)?({_DAY}|(?<=on )(?:wed|sat|sun)|"
-                     rf"(?<=this )(?:wed|sat|sun)|(?<=next )(?:wed|sat|sun))\b", re.I)
+                     rf"(?<=this )(?:wed|sat|sun)|(?<=next )(?:wed|sat|sun))\b{_PART}", re.I)
 PART = re.compile(r"(?<!\bgood )\b(?:in\s+the\s+)?(morning|afternoon|evening|night)\b", re.I)
 RANGE = re.compile(rf"\b(?:from\s+|at\s+|between\s+)?({_LOOSE})\s*(?:-|to|until|till|and)\s*({_T})", re.I)
+FROM_TO = re.compile(rf"\b(?:from|between)\s+({_LOOSE})\s*(?:-|to|until|till|and)\s*({_LOOSE})(?![\w])", re.I)     # "from 2 to 3"
 AT = re.compile(rf"\b(?:at|by)\s+({_LOOSE})(?![\w])", re.I)
 BARE = re.compile(rf"(?<![\w:/-])({_T})(?![\w])", re.I)
 LENGTH = re.compile(rf"\bfor\s+(?:(half\s+an\s+hour)|({_NUM})(\s+and\s+a\s+half)?\s*(hours?|hrs?|h|minutes?|mins?|m)\b)", re.I)
@@ -42,6 +44,7 @@ class When:
     day: date | None = None
     at: time | None = None
     minutes: int | None = None
+    part: str = ""          # "tomorrow morning", "tonight": said with the day, and there's no time
     rest: str = ""          # what's left of the sentence once the date and time are taken out
 
 
@@ -135,12 +138,14 @@ def parse_when(text: str, now: datetime) -> When:
     if m := take(RELATIVE):
         word = m.group(1).lower()
         w.day = w.day or today + timedelta(days=2 if "after" in word else 1 if word == "tomorrow" else 0)
-        part = "night" if word == "tonight" else ""
+        part = "night" if word == "tonight" else (m.group(2) or "").lower()
+        w.part = "tonight" if word == "tonight" else part
     elif w.day is None and (m := take(WEEKDAY)):
         ahead = (_index(_DAYS, m.group(2)) - today.weekday()) % 7 or 7
         if (m.group(1) or "").lower() == "next" and ahead < 7 - today.weekday():
             ahead += 7          # "next Friday" on a Tuesday: not the one in three days
         w.day = today + timedelta(days=ahead)
+        w.part = part = (m.group(3) or "").lower()
 
     if m := take(RANGE):
         end_half = re.search(r"([ap])\.?m", m.group(2), re.I)
@@ -154,6 +159,11 @@ def parse_when(text: str, now: datetime) -> When:
                 w.at = _clock(m.group(1), like="am")
                 mins = (end.hour - w.at.hour) * 60 + end.minute - w.at.minute
             w.minutes = mins if mins > 0 else mins + 24 * 60
+    elif m := take(FROM_TO):
+        w.at, end = _clock(m.group(1), part), _clock(m.group(2), part)
+        if w.at and end:
+            mins = (end.hour - w.at.hour) * 60 + end.minute - w.at.minute
+            w.minutes = mins if mins > 0 else mins + 12 * 60 if mins > -12 * 60 else mins + 24 * 60      # "6 to 8" in the evening
     else:
         m = take(AT) or take(BARE)
         p = PART.search(w.rest) if m else None
@@ -162,6 +172,8 @@ def parse_when(text: str, now: datetime) -> When:
             part = p.group(1).lower()
         if m:
             w.at = _clock(m.group(1), part)
+    if w.at:
+        w.part = ""
     w.rest = re.sub(r"\s+", " ", w.rest).strip(" ,.;:!-")
     w.rest = re.sub(r"(?:\s+(?:on|at|for|from|in))+$", "", w.rest, flags=re.I)
     return w
