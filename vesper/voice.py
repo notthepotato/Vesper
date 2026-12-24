@@ -31,7 +31,8 @@ CHUNK = 512                 # samples; what the speech detector wants, 32 ms
 START_WAIT_S = 6.0          # give up if you say nothing
 END_SILENCE_S = 0.8         # you've finished
 MAX_SPEECH_S = 20.0
-LEAD_S = 0.5                # sound kept from before speech was noticed, so the first word isn't clipped
+LEAD_S = 0.35               # sound kept from before speech was noticed, so the first word isn't clipped
+TAIL_S = 0.3               # silence kept after the last word: with too much of it, the speech model returns nothing
 WAKE_LEAD_S = 1.6           # ...and enough to hear the whole wake phrase
 ASK_TIMEOUT_S = 180.0
 MAX_FOLLOW_UPS = 3
@@ -67,13 +68,67 @@ def strip_wake(text: str, name: str) -> str:
 def tidy(text: str, printers: list[str]) -> str:
     """Fix the words speech-to-text doesn't expect: 'mesh' and your printers' names."""
     text = re.sub(r"\b((?:on|over|via|to)\s+the|new|any)\s+(?:mash|mish|mess|match|mashed|m[ae]sh-?(?:h?am|um|ama))\b", r"\1 mesh", text, flags=re.I)
+    for pattern, new in _MISHEARD:
+        text = pattern.sub(new, text)
     if re.search(r"\bprint(?:s|er|ing)?\b|\bdoing\b", text, re.I) and not any(p in text.lower() for p in printers):
         for m in re.finditer(r"\bthe\s+(\w+(?:[\s-]\w+)?)", text, re.I):
             for heard in (m.group(1), m.group(1).split()[0]):
                 best = max(printers, key=lambda p: _close(_bones(heard), _bones(p)), default="")
                 if best and heard[:1].lower() == best[:1] and len(heard) >= 4 and _close(_bones(heard), _bones(best)) >= 0.75:
-                    return text[: m.start(1)] + best + text[m.start(1) + len(heard):]
+                    text = text[: m.start(1)] + best + text[m.start(1) + len(heard):]
+                    return snap(text, printers)
+    return snap(text, printers)
+
+
+# Everyday questions, for snapping to when speech-to-text gets one nearly right. Only things that are harmless to
+# get wrong: nothing here changes anything.
+USUAL = ["what time is it", "what day is it", "what's the weather", "any new mesh messages", "who's on the mesh",
+         "did my mesh message go through", "how are my printers", "what are my reminders", "what's on my calendar today",
+         "what's on my calendar tomorrow", "what do I have today", "what do I have tomorrow", "what's my next event",
+         "how's the deck doing", "what do you remember"]
+_SOUNDS = [(r"[^a-z ]", ""), (r"\bkn", "n"), (r"wh", "w"), (r"ph", "f"), (r"th", "t"), (r"ck|c(?![eih])|q", "k"), (r"dg|j", "g"),
+           (r"[cz]", "s"), (r"d\b", "t"), (r"(?<=\w)[aeiouy]+", "a"), (r"\b[aeiouy]+", "a"), (r"h", ""), (r" ", ""), (r"(.)\1+", r"\1")]
+
+
+def _sounds(text: str) -> str:
+    """Roughly how it sounds, so 'to marry' and 'tomorrow' come out alike."""
+    text = text.lower()
+    for pattern, new in _SOUNDS:
+        text = re.sub(pattern, new, text)
     return text
+
+
+# Words speech-to-text wouldn't invent: if one was heard and the usual question lacks it, it's a different question.
+_KEEP = re.compile(r"\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|today|tonight|tomorrow|yesterday|week|month|day|moon|did|desk|dog)\b", re.I)
+
+
+def snap(text: str, printers: list[str]) -> str:
+    """The usual question this almost certainly was, or the text as it is."""
+    heard = _sounds(text)
+    usual = USUAL + [f"how's the {p} doing" for p in printers]
+    if any(_close(text.rstrip(".?!"), u) > 0.97 for u in usual):
+        return text
+    ranked = sorted(((_close(heard, _sounds(u)), u) for u in usual), reverse=True)
+    (best, phrase), second = ranked[0], ranked[1][0]
+    # long enough to be sure, clearly closer to one than to any other, and about as long as what was heard
+    if len(heard) >= 7 and best >= 0.88 and best - second >= 0.05 and abs(len(heard) - len(_sounds(phrase))) <= 2 \
+            and all(w.lower() in phrase for w in _KEEP.findall(text)):
+        return phrase[0].upper() + phrase[1:] + "?"
+    return text
+
+
+# the first word of a command is the one most often clipped
+_MISHEARD = [(re.compile(p, re.I), new) for p, new in (
+    (r"^(?:an?|and|at|had)\s+(?!(?:what|when|who|how|is|are|do|does|did|the)\b)(?=.+\b(?:to|in|on)\s+my\s+calendar\b)", "Add "),
+    (r"^(add\b.+?)\s+(?:in|and)\s+my\s+calendar\b", r"\1 to my calendar"),
+    (r"^(?:cancer|hansel|pansil|handsel|council|counsel|canceled|answer)\s+(?=(?:the\s+print|reminder)\b)", "Cancel "),
+    (r"^(?:we\s+see|we\s+zoom|(?:please\s+)?re?\s*zoom|presume|resumed)\s+(?=the\s+print\b)", "Resume "),
+    (r"^(?:pulse|pours|paws|pass|pulls|post)\s+(?=the\s+print(?:\s+[oi]n\b|\W*$))", "Pause "),
+    (r"^(remind\s+me)\s+(?:of|a|and)\s+(?=\d)", r"\1 at "),
+    (r"\breminder\s+(?:to|too)\b[.!]?$", "reminder 2"),
+    (r"^(?:till|told|tail|hell|sell)\s+(?=.+\bmesh\b)", "Tell "),
+    (r"^(?:replying|reply\s+(?:in|and|under))\s+(?:on\s+)?(?=the\s+mesh\b)", "Reply on "),
+)]
 
 
 def speakable(text: str) -> list[str]:
@@ -406,7 +461,9 @@ class Voice:
                     return []
             elif quiet * CHUNK / RATE > END_SILENCE_S or seconds > MAX_SPEECH_S:
                 break
-        return kept
+        # the detector itself takes 0.25 s to notice silence, so that much of it isn't in `quiet`
+        extra = quiet - int(max(0.0, TAIL_S - 0.25) * RATE / CHUNK)
+        return kept[:-extra] if extra > 0 else kept
 
     def _hear(self) -> str:
         self.sound.beep()

@@ -62,6 +62,8 @@ REMIND_AT_AFTER = re.compile(rf"^\s*(?:please\s+)?remind\s+me\s+(?:to|that|about
 LIST_REMINDERS = re.compile(
     r"^\s*(?:what\s+are\s+my\s+reminders|(?:list|show)\s+(?:my\s+|the\s+)?reminders|any\s+reminders)\b[\s?.!]*$", re.I)
 CANCEL_REMINDER = re.compile(r"^\s*(?:cancel|delete|remove)\s+reminder\s+(?:number\s+)?(\d+)[\s.!]*$", re.I)
+_ONES = "one two three four five six seven eight nine ten".split()
+SPOKEN_NUMBER = re.compile(rf"(?<=\breminder )({'|'.join(_ONES)})\b", re.I)       # "cancel reminder two"
 CANCEL_PRINT = re.compile(
     r"^\s*(?:please\s+)?(?:cancel|abort|kill)\s+(?:the\s+)?(?:(?P<a>[\w-]+?)(?:'s)?\s+)?print(?:ing|\s+job)?"
     r"(?:\s+on\s+(?:the\s+)?(?P<b>[\w-]+))?[\s.!]*$", re.I)
@@ -314,7 +316,7 @@ class Router:
             if not rems:
                 return "No reminders waiting."
             return " ".join(f"Reminder {r.id} {describe_due(r.due, self.s.timezone)}: {r.text}." for r in rems)
-        m = CANCEL_REMINDER.match(text)
+        m = CANCEL_REMINDER.match(SPOKEN_NUMBER.sub(lambda n: str(_ONES.index(n.group(1).lower()) + 1), text))
         if m:
             gone = self.alerts.cancel(int(m.group(1)))
             return f"Cancelled reminder {gone.id}." if gone else f"There's no reminder {m.group(1)}."

@@ -89,6 +89,14 @@ def test_words():
     check(v.strip_wake("Hey Vesper.", "Vesper") == "", "just the name")
     check(v.tidy("Tell Dave on the mash I'm late", []) == "Tell Dave on the mesh I'm late", "'mash' is the mesh")
     check(v.tidy("Cancel the print on the tread in.", ["trident"]) == "Cancel the print on the trident.", "printer names")
+    for heard, meant in (("What do I have to marry?", "What do I have tomorrow?"), ("Cancer reminder too.", "Cancel reminder 2"),
+                         ("We see the print on the tried in", "Resume the print on the trident"),
+                         ("A dentist in my calendar Friday at 3", "Add dentist to my calendar Friday at 3")):
+        check(v.tidy(heard, ["trident"]) == meant, f"{heard!r} is {meant!r}")
+    for said in ("What do I have on Monday?", "What did I have today?", "What day is it tomorrow?", "And what's in my calendar tomorrow?",
+                 "What's on my calendar Thursday?", "What time is it in Tokyo?", "Who's on the moon?", "What do you recommend?",
+                 "Don't cancel the print", "Remind me to answer reminder two", "Pass the print to Dave", "Yes", "No", "Tell Dave on the mesh what day is it"):
+        check(v.tidy(said, ["trident"]) == said, f"{said!r} is left alone")
     check(v.tidy("How's the weather doing", ["trident"]) == "How's the weather doing", "other words left alone")
     check(v.speakable("It's **72°F**. See https://x.y/z ☕! 3.5 left") == ["It's 72 degrees.", "See a link !", "3.5 left"],
           "made speakable, a sentence at a time")

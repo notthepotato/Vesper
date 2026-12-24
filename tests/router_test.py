@@ -264,7 +264,7 @@ async def test_reminders_and_cancel():
     check(a.brain == "instant" and "call mom" in a.reply, "'remind me at 5pm to ...'")
     a = await r.ask("what are my reminders")
     check(a.brain == "instant" and a.reply.count("Reminder ") == 3, "listing reminders is instant")
-    a = await r.ask("cancel reminder 2")
+    a = await r.ask("Cancel reminder two.")
     check(a.brain == "instant" and a.reply == "Cancelled reminder 2." and len(r.alerts.reminders) == 2, "cancel reminder 2")
     check(len(OLLAMA["bodies"]) == n, "none of that touched the model")
     a = await r.ask("remind me sometime to stretch")
