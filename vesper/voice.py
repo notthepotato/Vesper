@@ -519,7 +519,7 @@ class Voice:
                 self._speak("Sorry, that took too long.")
                 return
             self.exchanges.append({"id": self._next_id, "t": time.time(), "you": text, "reply": r.reply, "brain": r.brain,
-                                   "seconds": r.seconds, "routed": r.routed})
+                                   "seconds": r.seconds, "routed": r.routed, "private": r.private})
             self._next_id += 1
             self._speak(r.reply)
             # "Send to Dave ...? Say yes within a minute." only makes sense if it listens for the yes

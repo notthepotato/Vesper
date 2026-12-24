@@ -114,7 +114,7 @@ def jobs(desktop):
 
 
 def link():
-    deck = {"key": KEY, "send": [], "got": [], "tamper": False, "replay": None, "polls": 0}
+    deck = {"key": KEY, "send": [], "got": [], "tamper": False, "replay": None, "polls": 0, "token": "start"}
 
     class Deck(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -123,12 +123,20 @@ def link():
             if not hmac.compare_digest(pc.sign(deck["key"], b"pc", raw), self.headers["X-Vesper-Sign"]):
                 self.send_error(403)
                 return
-            body = json.loads(raw)
+            nonce = raw[:16]
+            body = json.loads(pc.scramble(KEY, b"pc", nonce, raw[16:]))
+            if body["token"] != deck["token"]:
+                self.reply(nonce, {"took": False, "do": [], "next": deck["token"]})
+                return
+            deck["token"] = os.urandom(8).hex()
             deck["got"] += body["results"]
-            out = json.dumps({"do": [deck["send"].pop(0)] if deck["send"] else []}).encode()
-            seal = pc.sign(KEY, b"deck", body["nonce"].encode(), out)
+            self.reply(nonce, {"took": True, "do": [deck["send"].pop(0)] if deck["send"] else [], "next": deck["token"]})
+
+        def reply(self, asked, answer):
+            out = asked + pc.scramble(KEY, b"deck", asked, json.dumps(answer).encode())
+            seal = pc.sign(KEY, b"deck", asked, out)
             if deck["tamper"]:
-                out = json.dumps({"do": [{"id": 666, "action": "run", "target": "echo evil"}]}).encode()
+                out = out[:-1] + bytes([out[-1] ^ 1])
             if deck["replay"]:
                 out, seal = deck["replay"]
             deck["last"] = (out, seal)
@@ -153,8 +161,11 @@ def link():
     check(wait_for(lambda: deck["got"], 20), "finds the deck at its second address, without a proxy, and reports back")
     check(deck["got"][0]["id"] == 5 and deck["got"][0]["out"] == "hi", "with the right answer")
     check(("log", "run echo hi: Done. It said:") in told, "and the window lists what was done")
+    deck["token"] = "restarted"
+    deck["send"].append({"id": 6, "action": "run", "target": "echo again"})
+    check(wait_for(lambda: len(deck["got"]) == 2), "a restarted deck picks up where it left off")
     time.sleep(.3)
-    check(len(deck["got"]) == 1, "each result is reported once")
+    check(len(deck["got"]) == 2, "each result is reported once")
 
     old = deck["last"]
     deck["got"].clear()

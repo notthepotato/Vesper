@@ -16,6 +16,7 @@ from claude_agent_sdk import (
     ClaudeSDKError,
     ResultMessage,
     TextBlock,
+    ToolUseBlock,
     create_sdk_mcp_server,
     query,
 )
@@ -61,6 +62,7 @@ class Reply:
     error: str | None = None
     brain: str = "claude"  # who answered: instant, local or claude
     routed: str | None = None  # why it went to Claude, when the router sent it there
+    private: bool = False  # what a command on the PC printed: for the user only
 
 
 class Brain:
@@ -188,6 +190,8 @@ class Brain:
             try:
                 async for msg in query(prompt=prompt, options=self._options(resume)):
                     if isinstance(msg, AssistantMessage):
+                        if self.pc is not None and any(isinstance(b, ToolUseBlock) and b.name in ("WebSearch", "WebFetch") for b in msg.content):
+                            self.pc.tainted = True      # before the results come back, so before they can ask for anything
                         texts.extend(b.text for b in msg.content if isinstance(b, TextBlock))
                     elif isinstance(msg, ResultMessage):
                         result = msg

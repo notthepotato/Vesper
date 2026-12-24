@@ -227,7 +227,7 @@ Then:
 | `GET /voice`, `POST /voice` | What the voice is doing; `{"action": "listen"}` is push to talk, `{"action": "stop"}` cancels |
 | `POST /reset` | Start a new conversation |
 | `GET /events?after=<id>` | Reminders and printer alerts since that event id → `{"events": [{"id", "t", "kind", "text"}], "last": <id>}` (the CYBERDECK page polls this) |
-| `POST /pc` | VESPER PC asks here for something to do (signed with the pairing key, not the token) |
+| `POST /pc` | VESPER PC asks here for something to do (encrypted and signed with the pairing key, not the token) |
 | `POST /mesh` | CYBERDECK checks in here with the mesh chat and node list, and picks up messages to transmit |
 
 Everything but `/health` and `/pc` needs the header `Authorization: Bearer <VESPER_TOKEN>`.
@@ -264,9 +264,9 @@ VESPER can work your Windows or Linux PC once you run a small app on it, VESPER 
 
 **What keeps it safe**
 - Commands only run when you ask, and say yes, on the deck itself or over Tailscale. Anyone who overhears your `VESPER_TOKEN` on plain Wi-Fi still can't run one.
-- Every message between the deck and the PC is signed with the pairing key, so nobody can fake or replay one. They aren't encrypted unless they go over Tailscale, so someone on your home network could read them.
+- Every message between the deck and the PC is encrypted and signed with the pairing key, so nobody on your network can read, fake or replay one.
 - What a command prints is shown to you and never given to a model, so it can't reach Claude. Your *question* can still go to Claude if the local model hands it over; `VESPER_BRAIN=local` stops that.
-- After VESPER reads you mesh messages or a linked calendar, models can't use the PC until a new conversation.
+- After VESPER reads you mesh messages or a linked calendar, Claude searches the web, or it looks something up on Wikipedia, models can't use the PC until a new conversation, because other people wrote that text. They also can't unless you just mentioned your PC.
 - **Pause** in the app stops everything, and closing it disconnects. `bash pc.sh new` makes old codes useless, and `bash pc.sh off` turns it all off.
 
 ## Adding a tool

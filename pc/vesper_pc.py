@@ -35,9 +35,10 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-VERSION = "1.0"
+VERSION = "1.1"
 WINDOWS = os.name == "nt"
 RUN_WAIT_S = 20
+NONCE = 16
 MAX_REPLY = 1_000_000
 # straight to the deck, never through a proxy
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -113,9 +114,15 @@ def _own_env() -> dict:
     return env
 
 
+def system(*path: str) -> str:
+    """Windows' own copy of a program. By name alone, one planted next to this app would win."""
+    windows = Path(os.environ.get("SystemRoot") or r"C:\Windows")
+    return str(windows / path[0]) if path[0] == "explorer.exe" else str(windows.joinpath("System32", *path))
+
+
 def powershell(script: str) -> list[str]:
     script = "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; " + script
-    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
+    return [system("WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
             base64.b64encode(script.encode("utf-16-le")).decode()]
 
 
@@ -124,7 +131,7 @@ def output(cmd: list[str], timeout: float = 8, **env: str) -> str:
         r = subprocess.run(cmd, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL,
                            env={**_own_env(), **env}, **_quiet())
     except FileNotFoundError:
-        raise Refused(f"This PC doesn't have {cmd[0]}, which that needs.") from None
+        raise Refused(f"This PC doesn't have {Path(cmd[0]).name}, which that needs.") from None
     except subprocess.TimeoutExpired:
         raise Refused("That took too long, so I gave up on it.") from None
     if r.returncode:
@@ -198,7 +205,7 @@ def do_open(what: str) -> str:
     if name:
         app = apps()[name]
         if WINDOWS:
-            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app}"], env=_own_env(), **_quiet())
+            subprocess.Popen([system("explorer.exe"), f"shell:AppsFolder\\{app}"], env=_own_env(), **_quiet())
         else:
             launcher = ["gio", "launch", app] if shutil.which("gio") else ["gtk-launch", Path(app).stem]
             if not shutil.which(launcher[0]):
@@ -217,7 +224,7 @@ _CLOSE = """
 $w = $env:VESPER_TARGET
 $all = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $PID }
 $hit = $all | Where-Object { $_.ProcessName -eq $w -or $_.Description -eq $w }
-if (-not $hit) { $e = '\\b' + [regex]::Escape($w) + '\\b'; $hit = $all | Where-Object { $_.Description -match $e -or $_.MainWindowTitle -match $e } }
+if (-not $hit) { $e = [regex]::Escape($w); $hit = $all | Where-Object { $_.Description -match "\\b$e\\b" -or $_.MainWindowTitle -match "(^|[-\u2013\u2014|] )$e$" } }
 $hit | ForEach-Object { $null = $_.CloseMainWindow(); $_.ProcessName }
 """
 
@@ -341,14 +348,14 @@ def do_sleep() -> str:
 
 def do_shutdown(restart: bool = False) -> str:
     if WINDOWS:
-        output(["shutdown.exe", "/r" if restart else "/s", "/t", "30"])
+        output([system("shutdown.exe"), "/r" if restart else "/s", "/t", "30"])
     else:
         output(["shutdown", "-r" if restart else "-h", "+1"])
     return ("Restarting" if restart else "Shutting down") + (" in 30 seconds." if WINDOWS else " in a minute.") + " Say \"cancel the shutdown\" to stop it."
 
 
 def do_abort() -> str:
-    output(["shutdown.exe", "/a"] if WINDOWS else ["shutdown", "-c"])
+    output([system("shutdown.exe"), "/a"] if WINDOWS else ["shutdown", "-c"])
     return "Cancelled. Your PC stays on."
 
 
@@ -387,6 +394,13 @@ def sign(key: str, *parts: bytes) -> str:
     return hmac.new(key.encode(), b"\n".join(parts), hashlib.sha256).hexdigest()
 
 
+def scramble(key: str, label: bytes, nonce: bytes, data: bytes) -> bytes:
+    """Encrypts or decrypts: a keystream of HMAC-SHA256(nonce, counter) under a key of its own, used once per nonce."""
+    own = hmac.new(key.encode(), b"encrypt " + label, hashlib.sha256).digest()
+    stream = b"".join(hmac.new(own, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest() for i in range(len(data) // 32 + 1))
+    return bytes(a ^ b for a, b in zip(data, stream))
+
+
 class Link(threading.Thread):
     """Asks the deck for something to do, over and over. `tell` gets (kind, text) for the window or the terminal."""
 
@@ -396,23 +410,27 @@ class Link(threading.Thread):
         self.tell = tell
         self.stop = threading.Event()
         self.last = ""
+        self.token = ""         # from the deck's last answer: proves this isn't a recording
 
     def _state(self, text: str) -> None:
         if text != self.last:
             self.last = text
             self.tell("state", text)
 
-    def ask(self, url: str, results: list[dict]) -> list[dict]:
-        nonce = secrets.token_hex(16)
-        body = json.dumps({"ts": time.time(), "nonce": nonce, "name": platform.node() or "PC", "system": "Windows" if WINDOWS else "Linux",
+    def ask(self, url: str, results: list[dict]) -> dict:
+        nonce = secrets.token_bytes(NONCE)
+        body = json.dumps({"token": self.token, "name": platform.node() or "PC", "system": "Windows" if WINDOWS else "Linux",
                            "commands": self.s["commands"], "paused": self.s["paused"], "results": results}).encode()
+        body = nonce + scramble(self.s["key"], b"pc", nonce, body)
         req = urllib.request.Request(url.rstrip("/") + "/pc", body, {
-            "Content-Type": "application/json", "X-Vesper-Sign": sign(self.s["key"], b"pc", body)})
-        with HTTP.open(req, timeout=35) as r:
+            "Content-Type": "application/octet-stream", "X-Vesper-Sign": sign(self.s["key"], b"pc", body)})
+        with HTTP.open(req, timeout=15) as r:
             raw = r.read(MAX_REPLY)
-            if not hmac.compare_digest(sign(self.s["key"], b"deck", nonce.encode(), raw), r.headers.get("X-Vesper-Sign", "")):
+            if not hmac.compare_digest(sign(self.s["key"], b"deck", nonce, raw), r.headers.get("X-Vesper-Sign", "")):
                 raise PermissionError
-        return json.loads(raw)["do"]
+        out = json.loads(scramble(self.s["key"], b"deck", raw[:NONCE], raw[NONCE:]))
+        self.token = out["next"]
+        return out
 
     def run(self) -> None:
         results: list[dict] = []
@@ -424,11 +442,10 @@ class Link(threading.Thread):
                 self.stop.wait(1)
                 continue
             try:
-                jobs = self.ask(urls[i % len(urls)], results)
+                answer = self.ask(urls[i % len(urls)], results)
             except urllib.error.HTTPError as e:
-                self._state({403: "The deck doesn't accept this pairing code. Run pc.sh on it again for a new one.",
-                             404: "The deck isn't set up for PC control. Run pc.sh on it.",
-                             409: "This PC's clock and the deck's are over 5 minutes apart. Set them right."}
+                self._state({403: "The deck doesn't accept this pairing code. Run pc.sh on it for the right one, and update both VESPERs.",
+                             404: "The deck isn't set up for PC control. Run pc.sh on it."}
                             .get(e.code, f"The deck answered with an error ({e.code})"))
                 self.stop.wait(10)
                 continue
@@ -444,9 +461,13 @@ class Link(threading.Thread):
                     self.stop.wait(wait)
                     wait = min(wait * 1.5, 15)
                 continue
-            wait, results = 1.0, []
+            wait = 1.0
+            if not answer["took"]:      # the first one, or the deck restarted: say it again with the token it just gave
+                self.stop.wait(.1)
+                continue
+            results = []
             self._state("Paused: connected, but not doing anything" if self.s["paused"] else "Connected to VESPER")
-            for job in jobs:
+            for job in answer["do"]:
                 r = act(job, self.s)
                 self.tell("log", f"{job.get('action')} {job.get('target') or ''}".strip() + f": {r['say']}")
                 results.append(r)

@@ -1,11 +1,14 @@
 """Your PC, as VESPER sees it.
 
 A small app on the PC (pc/vesper_pc.py) connects out to the deck and waits for something to do, so the PC opens no
-port and nothing passes through anyone else's server. Both directions are signed with VESPER_PC_KEY, which never
-crosses the network: without it nobody can pose as the deck, pose as the PC, or replay an old message.
+port and nothing passes through anyone else's server. Both directions are encrypted and signed with VESPER_PC_KEY,
+which never crosses the network: without it nobody can read along, pose as the deck or pose as the PC. Nothing can be
+played back either: each question must carry the single-use token from the answer before it, and each answer is signed
+together with the question it belongs to. No clocks involved, because a Pi that starts without internet has a wrong one.
 
 What can go wrong is kept behind your "yes" (see router.py): shutting down, restarting, closing an app, and running
-a command, which you're shown word for word first. A model can only ever ask for those, never do them. What a command
+a command, which you're shown word for word first. A model can only ever ask for those, never do them, and it can't use
+the PC at all unless you just mentioned it, or once it has read something from the web (see `refusal`). What a command
 prints comes straight to you: no model sees it, so it can't end up at Claude.
 """
 
@@ -13,11 +16,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import collections
 import hmac
 import ipaddress
 import json
 import logging
 import re
+import secrets
 import socket
 import time
 from dataclasses import dataclass, field
@@ -32,8 +37,8 @@ POLL_S = 4.0            # how long the PC's question is held open; also how soon
 QUIET_S = 12.0          # no question open and none for this long: the PC is off or asleep
 WAIT_S = 10.0           # for an ordinary action
 RUN_WAIT_S = 30.0       # for a command (the PC stops waiting for it after 20)
-CLOCK_S = 300           # how far apart the two clocks may be
 MAX_COMMAND = 500
+NONCE = 16
 MAX_OUTPUT = 600        # it may be read out loud
 
 NOW = {"lock", "sleep", "open", "volume", "media", "status", "abort"}
@@ -62,15 +67,27 @@ def sign(key: str, *parts: bytes) -> str:
     return hmac.new(key.encode(), b"\n".join(parts), hashlib.sha256).hexdigest()
 
 
+def scramble(key: str, label: bytes, nonce: bytes, data: bytes) -> bytes:
+    """Encrypts or decrypts: a keystream of HMAC-SHA256(nonce, counter) under a key of its own, used once per nonce."""
+    own = hmac.new(key.encode(), b"encrypt " + label, hashlib.sha256).digest()
+    stream = b"".join(hmac.new(own, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest() for i in range(len(data) // 32 + 1))
+    return bytes(a ^ b for a, b in zip(data, stream))
+
+
 def clean(value: Any, limit: int, lines: bool = False) -> str:
     s = "".join(ch if ch.isprintable() or (lines and ch == "\n") else " " for ch in str(value or ""))
     s = s.strip()
     return s if len(s) <= limit else s[:limit].rstrip() + "..."
 
 
-def is_near(host: str, forwarded: bool) -> bool:
+def on_tailscale(interface: Path = Path("/sys/class/net/tailscale0")) -> bool:
+    return interface.exists()
+
+
+def is_near(host: str, forwarded: bool, tailscale: bool) -> bool:
     """On the deck itself, or over Tailscale, which is encrypted. Plain Wi-Fi isn't, so a password
-    overheard there must not be enough to run commands on your PC."""
+    overheard there must not be enough to run commands on your PC. Tailscale's addresses only count while it's running:
+    it then drops packets that fake them, and some internet providers use the same range."""
     if forwarded:
         return False
     try:
@@ -80,7 +97,7 @@ def is_near(host: str, forwarded: bool) -> bool:
     ip = getattr(ip, "ipv4_mapped", None) or ip
     if ip.is_loopback:
         return True
-    return ip in ipaddress.ip_network("100.64.0.0/10" if ip.version == 4 else "fd7a:115c:a1e0::/48")
+    return tailscale and ip in ipaddress.ip_network("100.64.0.0/10" if ip.version == 4 else "fd7a:115c:a1e0::/48")
 
 
 def looks_like_address(text: str) -> bool:
@@ -91,6 +108,8 @@ class PCHub:
     def __init__(self, key: str, data_dir: Path, arp: Path = Path("/proc/net/arp")):
         self.key = key
         self.draft: Job | None = None       # set by the pc_control tool; the router turns it into a question
+        self.mentioned = True               # the current request is about the PC
+        self.tainted = False                # text from the web is in the current conversation
         self.near = True                    # where the current request came from; see is_near
         self.name = ""
         self.system = ""
@@ -99,7 +118,7 @@ class PCHub:
         self._seen = 0.0
         self._polls = 0
         self._latest = 0
-        self._nonces: dict[str, float] = {}
+        self._tokens: collections.deque[str] = collections.deque(maxlen=8)
         self._jobs: list[_Queued] = []
         self._next_id = int(time.time() * 1000)     # so an id is never used twice, even after a restart
         self._wake = asyncio.Event()
@@ -113,22 +132,27 @@ class PCHub:
     def online(self) -> bool:
         return self._polls > 0 or (self._seen > 0 and time.monotonic() - self._seen < QUIET_S)
 
-    def check(self, raw: bytes, signature: str) -> dict[str, Any]:
-        """The message, if it's really from your PC and new. Raises PermissionError or TimeoutError (clock)."""
+    async def handle(self, raw: bytes, signature: str, host: str = "") -> tuple[bytes, str]:
+        """One signed question from the PC to one signed answer. Raises PermissionError or ValueError."""
         if not self.key or not hmac.compare_digest(sign(self.key, b"pc", raw).encode(), signature.encode()):
             raise PermissionError("bad signature")
-        body = json.loads(raw)
-        now, sent, nonce = time.time(), float(body["ts"]), str(body["nonce"])
-        if not abs(now - sent) <= CLOCK_S:
-            raise TimeoutError("clocks differ")
-        self._nonces = {n: t for n, t in self._nonces.items() if now - t <= 2 * CLOCK_S}
-        if nonce in self._nonces:
-            raise PermissionError("replayed")
-        self._nonces[nonce] = now
-        return body
+        asked = raw[:NONCE]
+        body = json.loads(scramble(self.key, b"pc", asked, raw[NONCE:]))
+        if len(asked) < NONCE or not isinstance(body, dict):
+            raise ValueError("not a question")
+        fresh = body.get("token") in self._tokens
+        if fresh:
+            self._tokens.remove(body["token"])
+        # without a fresh token it could be a recording: nothing in it counts, and it only gets a token to try again with
+        out = {"took": fresh, "do": await self.poll(body, host) if fresh else []}
+        out["next"] = secrets.token_hex(16)
+        self._tokens.append(out["next"])
+        nonce = secrets.token_bytes(NONCE)
+        reply = nonce + scramble(self.key, b"deck", nonce, json.dumps(out).encode())
+        return reply, sign(self.key, b"deck", asked, reply)
 
-    async def poll(self, body: dict[str, Any], host: str = "") -> bytes:
-        """One question from the PC: takes in results, and holds on until there's a job."""
+    async def poll(self, body: dict[str, Any], host: str = "") -> list[dict[str, Any]]:
+        """Takes in results, and holds on until there's a job."""
         if not self.online:
             log.info("PC connected")
         self.name = clean(body.get("name"), 40)
@@ -138,6 +162,8 @@ class PCHub:
         self._seen = time.monotonic()
         self._note_mac(host)
         for r in body.get("results") or []:
+            if not isinstance(r, dict):
+                continue
             for q in self._jobs:
                 if q.id == r.get("id") and not q.result.done():
                     q.result.set_result(r)
@@ -168,11 +194,7 @@ class PCHub:
         finally:
             self._polls -= 1
             self._seen = max(self._seen, time.monotonic())
-        return json.dumps({"do": [{"id": q.id, "action": q.job.action, "target": q.job.target} for q in jobs]}).encode()
-
-    def seal(self, nonce: str, raw: bytes) -> str:
-        """Signs an answer together with the question it answers, so an old answer can't be replayed."""
-        return sign(self.key, b"deck", nonce.encode(), raw)
+        return [{"id": q.id, "action": q.job.action, "target": q.job.target} for q in jobs]
 
     # ---- VESPER's side ---------------------------------------------------------
 
@@ -183,6 +205,15 @@ class PCHub:
             return "I can't reach your PC. It's off, asleep, or VESPER PC isn't running on it."
         if self.paused:
             return "PC control is paused on your PC."
+        return None
+
+    def refusal(self) -> str | None:
+        """Why a model may not use the PC right now, whatever it was told to do."""
+        if self.tainted:
+            return ("Not available after reading the web or Wikipedia, because other people wrote that. Tell the user to say exactly "
+                    "what to do on their PC, or to start a new conversation.")
+        if not self.mentioned:
+            return "The user didn't ask for anything on their PC. If they did mean that, have them say \"on my PC\"."
         return None
 
     def prepare(self, action: str, target: str = "") -> Job:
@@ -282,6 +313,7 @@ class PCHub:
 _ON = r"(?:\s+on\s+(?:my|the)\s+(?:pc|computer|desktop|laptop))"
 _PC = r"(?:my|the)\s+(?:pc|computer|desktop|laptop)"
 SAYS_PC = re.compile(rf"\b{_PC}\b", re.I)
+ABOUT_PC = re.compile(r"\b(?:pc|computer|laptop|desktop|windows|apps?|volume|music|songs?)\b", re.I)
 _PATTERNS: list[tuple[str, str, str | None]] = [
     (rf"lock\s+{_PC}", "lock", None),
     (rf"(?:put\s+{_PC}\s+to\s+sleep|sleep\s+{_PC}|suspend\s+{_PC})", "sleep", None),

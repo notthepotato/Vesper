@@ -16,7 +16,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 from .config import Settings
-from .pc import is_near
+from .pc import is_near, on_tailscale
 
 log = logging.getLogger("vesper.server")
 
@@ -31,6 +31,16 @@ def create_app(settings: Settings, brain) -> Starlette:
         header = request.headers.get("authorization", "")
         supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
         return bool(supplied) and hmac.compare_digest(supplied.encode(), settings.token.encode())
+
+    def near(request: Request) -> bool:
+        forwarded = any(h in request.headers for h in ("x-forwarded-for", "forwarded", "cf-connecting-ip"))
+        return is_near(request.client.host if request.client else "", forwarded, on_tailscale())
+
+    def spoken(st: dict, request: Request) -> dict:
+        """What was said out loud, minus what a PC command printed if the asker is on plain Wi-Fi."""
+        if near(request):
+            return st
+        return {**st, "exchanges": [{**e, "reply": "(only shown on the deck)"} if e.get("private") else e for e in st["exchanges"]]}
 
     async def health(request: Request) -> Response:
         return JSONResponse({"ok": True, "name": settings.name})
@@ -60,8 +70,7 @@ def create_app(settings: Settings, brain) -> Starlette:
 
         where = {}
         if "near" in inspect.signature(brain.ask).parameters:
-            forwarded = any(h in request.headers for h in ("x-forwarded-for", "forwarded", "cf-connecting-ip"))
-            where["near"] = is_near(request.client.host if request.client else "", forwarded)
+            where["near"] = near(request)
         result = await brain.ask(text, new_conversation=new, **where)
         if request.query_params.get("format") == "text":
             return PlainTextResponse(result.reply)
@@ -73,6 +82,8 @@ def create_app(settings: Settings, brain) -> Starlette:
         st = brain.status()
         if inspect.isawaitable(st):
             st = await st
+        if isinstance(st.get("voice"), dict):
+            st["voice"] = spoken(st["voice"], request)
         return JSONResponse(st)
 
     async def events(request: Request) -> Response:
@@ -104,7 +115,7 @@ def create_app(settings: Settings, brain) -> Starlette:
         return JSONResponse(hub.update(body))
 
     async def pc(request: Request) -> Response:
-        """VESPER PC asks here for something to do. Signed with its own key, both ways, instead of the token."""
+        """VESPER PC asks here for something to do. Signed and encrypted with its own key, both ways, instead of the token."""
         hub = getattr(brain, "pc", None)
         if hub is None or not hub.key:
             return JSONResponse({"error": "PC control isn't set up; run pc.sh"}, status_code=404)
@@ -114,15 +125,12 @@ def create_app(settings: Settings, brain) -> Starlette:
             if len(raw) > MAX_PC_BYTES:
                 return JSONResponse({"error": "too big"}, status_code=413)
         try:
-            body = hub.check(raw, request.headers.get("x-vesper-sign", ""))
+            out, seal = await hub.handle(raw, request.headers.get("x-vesper-sign", ""), request.client.host if request.client else "")
         except PermissionError:
             return JSONResponse({"error": "wrong pairing code"}, status_code=403)
-        except TimeoutError:
-            return JSONResponse({"error": "the clocks on the PC and the deck differ by over 5 minutes"}, status_code=409)
-        except (ValueError, KeyError, TypeError):
+        except ValueError:
             return JSONResponse({"error": "bad request"}, status_code=400)
-        out = await hub.poll(body, request.client.host if request.client else "")
-        return Response(out, media_type="application/json", headers={"X-Vesper-Sign": hub.seal(str(body["nonce"]), out)})
+        return Response(out, media_type="application/octet-stream", headers={"X-Vesper-Sign": seal})
 
     async def voice(request: Request) -> Response:
         """Push to talk: {"action": "listen"} or {"action": "stop"}. GET says what it's doing."""
@@ -140,7 +148,7 @@ def create_app(settings: Settings, brain) -> Starlette:
             if action not in ("listen", "stop"):
                 return JSONResponse({"error": 'send {"action": "listen"} or {"action": "stop"}'}, status_code=400)
             getattr(v, action)()
-        return JSONResponse(v.status())
+        return JSONResponse(spoken(v.status(), request))
 
     async def reset(request: Request) -> Response:
         if not authorized(request):

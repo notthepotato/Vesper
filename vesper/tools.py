@@ -409,6 +409,8 @@ def build_tools(
         topic = str(args.get("topic") or "").strip()
         if not topic:
             return error("Look up what?")
+        if pc is not None:
+            pc.tainted = True       # anyone can edit Wikipedia
         try:
             async with http() as client:
                 ua = {"User-Agent": USER_AGENT}  # Wikipedia blocks requests without one
@@ -675,6 +677,8 @@ def build_tools(
         async def pc_control(args: dict[str, Any]) -> dict[str, Any]:
             if no := locked():
                 return no
+            if why := pc.refusal():
+                return error(why)
             action = str(args.get("action") or "")
             try:
                 job = pc.prepare(action, str(args.get("target") or ""))

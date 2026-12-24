@@ -32,7 +32,7 @@ from .lists import Lists
 from .local import LocalBrain, LocalError
 from .mesh import BROADCAST, Draft, MeshError, MeshHub
 from . import everyday, timers
-from .pc import ASK_FIRST, Job, PCError, PCHub, SAYS_PC, parse as parse_pc
+from .pc import ABOUT_PC, ASK_FIRST, Job, PCError, PCHub, SAYS_PC, parse as parse_pc
 from .briefing import MORNING, briefing
 from .tools import build_tools, describe_due, parse_clock, send_printer_command
 from .voice import Voice
@@ -546,6 +546,7 @@ class Router:
         self.last_seconds = reply.seconds
         self.last_error = reply.error
         self._last_activity = time.monotonic()
+        reply.private = self._private
         said = "(ran it on the PC; what it printed was shown to the user only)" if self._private else reply.reply
         if reply.brain == "claude":
             self._since_claude = []
@@ -593,7 +594,7 @@ class Router:
 
     def _new_conversation(self) -> None:
         self._since_claude = []
-        self.mesh.tainted = self.agenda.tainted = False
+        self.mesh.tainted = self.agenda.tainted = self.pc.tainted = False
         self._claude_fresh = True
         if self.local:
             self.local.reset()
@@ -621,7 +622,7 @@ class Router:
                 self._new_conversation()
             mode = self.s.brain
             self.mesh.draft = self.pc.draft = None
-            self.pc.near, self._private = near, False
+            self.pc.near, self.pc.mentioned, self._private = near, bool(ABOUT_PC.search(text)), False
 
             # Things that need your "yes" work the same in every mode, and any other message drops the question.
             if REFUSE.match(text) and (self._pending_cancel or self._pending_mesh or self._pending_clear or self._pending_pc):
