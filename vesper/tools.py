@@ -22,6 +22,7 @@ from .config import Settings
 from .deckinfo import deck_status
 from .memory import MemoryStore
 from .mesh import MeshError, clean
+from .timers import describe, first_due, repeat_days
 from .when import parse_span, parse_when
 
 if TYPE_CHECKING:
@@ -447,6 +448,8 @@ def build_tools(
                     "in_minutes": {"type": "number", "description": "Minutes from now"},
                     "at": {"type": "string", "description": "Clock time, e.g. 17:30 or 5pm"},
                     "day": {"type": "string", "description": "e.g. tomorrow, friday, january 5"},
+                    "repeat": {"type": "string", "description": "Only if it should repeat: daily, weekdays, weekends, or "
+                                                                "days like monday and thursday. Needs at."},
                 },
                 ["text"],
             ),
@@ -457,6 +460,18 @@ def build_tools(
                 return error("Remind you of what?")
             mins, at = args.get("in_minutes"), str(args.get("at") or "").strip()
             day = str(args.get("day") or "").strip()
+            again = str(args.get("repeat") or "").strip()
+            if again.lower() in {"no", "none", "never", "once", "false"}:
+                again = ""
+            if again:
+                days, first = repeat_days(again), parse_clock(at, datetime.now(ZoneInfo(settings.timezone)))
+                if days is None or first is None:
+                    return error("To repeat, give at (like 9am) and repeat: daily, weekdays, weekends or day names.")
+                try:
+                    rem = alerts.add(first_due(days, first.timetz().replace(tzinfo=None), datetime.now(first.tzinfo)), what, repeat=days)
+                except ValueError as e:
+                    return error(str(e).capitalize() + ".")
+                return text(f"Reminder {rem.id} set {describe(rem, settings.timezone)}.")
             if mins not in (None, ""):
                 try:
                     mins = float(mins)
@@ -489,7 +504,7 @@ def build_tools(
         async def list_reminders(args: dict[str, Any]) -> dict[str, Any]:
             if not alerts.reminders:
                 return text("No reminders waiting.")
-            return text(" ".join(f"Reminder {r.id} {describe_due(r.due, settings.timezone)}: {r.text}."
+            return text(" ".join(f"Reminder {r.id} {describe(r, settings.timezone)}."
                                  for r in alerts.reminders))
 
         @tool("cancel_reminder", "Cancel a waiting reminder by its number.", {"reminder_id": int})

@@ -30,7 +30,7 @@ RELATIVE = re.compile(r"\b(?:on\s+|for\s+)?(the\s+day\s+after\s+tomorrow|today|t
 # "wed", "sat" and "sun" are words too ("call Sun City"), so they need an "on" or "this" in front
 WEEKDAY = re.compile(rf"\b(?:on\s+|for\s+)?(?:(this|next|coming)\s+)?({_DAY}|(?<=on )(?:wed|sat|sun)|"
                      rf"(?<=this )(?:wed|sat|sun)|(?<=next )(?:wed|sat|sun))\b", re.I)
-PART = re.compile(r"\b(?:in\s+the\s+)?(morning|afternoon|evening|night)\b", re.I)
+PART = re.compile(r"(?<!\bgood )\b(?:in\s+the\s+)?(morning|afternoon|evening|night)\b", re.I)
 RANGE = re.compile(rf"\b(?:from\s+|at\s+|between\s+)?({_LOOSE})\s*(?:-|to|until|till|and)\s*({_T})", re.I)
 AT = re.compile(rf"\b(?:at|by)\s+({_LOOSE})(?![\w])", re.I)
 BARE = re.compile(rf"(?<![\w:/-])({_T})(?![\w])", re.I)

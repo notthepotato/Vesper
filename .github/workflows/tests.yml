@@ -24,6 +24,9 @@ jobs:
         run: python tests/smoke_test.py
       - name: Router test (instant / local model / Claude, with a fake Ollama)
         run: python tests/router_test.py
+      - name: Timer tests
+        run: python tests/timers_test.py
+
       - name: Voice test (pretend microphone, speaker and models)
         run: python tests/voice_test.py
       - name: Shell scripts parse

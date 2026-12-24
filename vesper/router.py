@@ -28,6 +28,8 @@ from .brain import Brain, Reply
 from .config import Settings
 from .local import LocalBrain, LocalError
 from .mesh import BROADCAST, Draft, MeshError, MeshHub
+from . import timers
+from .briefing import MORNING, briefing
 from .tools import build_tools, describe_due, parse_clock, send_printer_command
 from .voice import Voice
 from .when import parse_span, parse_when
@@ -197,7 +199,7 @@ class Router:
         if m:
             removed = self.memory.remove(int(m.group(1)))
             return f"Done, note {removed.id} is gone." if removed else f"There's no note {m.group(1)}."
-        for tier in (self._reminder, self._calendar):
+        for tier in (lambda t: timers.answer(t, self.alerts, self.s.timezone), self._reminder, self._calendar):
             answer = tier(text)
             if answer is not None:
                 return answer
@@ -311,11 +313,14 @@ class Router:
         return msg
 
     def _reminder(self, text: str) -> str | None:
+        return self._remind(text) or self._remind(timers.digits(text))      # "in twenty minutes" is "in 20 minutes"
+
+    def _remind(self, text: str) -> str | None:
         if LIST_REMINDERS.match(text):
             rems = self.alerts.reminders
             if not rems:
                 return "No reminders waiting."
-            return " ".join(f"Reminder {r.id} {describe_due(r.due, self.s.timezone)}: {r.text}." for r in rems)
+            return " ".join(f"Reminder {r.id} {timers.describe(r, self.s.timezone)}." for r in rems)
         m = CANCEL_REMINDER.match(SPOKEN_NUMBER.sub(lambda n: str(_ONES.index(n.group(1).lower()) + 1), text))
         if m:
             gone = self.alerts.cancel(int(m.group(1)))
@@ -492,6 +497,8 @@ class Router:
                 return self._finish(await self._claude(question, start, new, note="you asked for Claude"), text)
 
             instant = await self._print_pause(text)
+            if instant is None and MORNING.match(text):
+                instant = await briefing(self.s, self.alerts, self.agenda, self.mesh, self._client)
             if instant is None:
                 instant = self._instant(text)
             if instant is not None:

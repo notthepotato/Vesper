@@ -85,7 +85,7 @@ def tidy(text: str, printers: list[str]) -> str:
 USUAL = ["what time is it", "what day is it", "what's the weather", "any new mesh messages", "who's on the mesh",
          "did my mesh message go through", "how are my printers", "what are my reminders", "what's on my calendar today",
          "what's on my calendar tomorrow", "what do I have today", "what do I have tomorrow", "what's my next event",
-         "how's the deck doing", "what do you remember"]
+         "how's the deck doing", "what do you remember", "how long is left on the timer", "what are my timers"]
 _SOUNDS = [(r"[^a-z ]", ""), (r"\bkn", "n"), (r"wh", "w"), (r"ph", "f"), (r"th", "t"), (r"ck|c(?![eih])|q", "k"), (r"dg|j", "g"),
            (r"[cz]", "s"), (r"d\b", "t"), (r"(?<=\w)[aeiouy]+", "a"), (r"\b[aeiouy]+", "a"), (r"h", ""), (r" ", ""), (r"(.)\1+", r"\1")]
 

@@ -15,7 +15,9 @@ What VESPER can do right now:
 - Wikipedia lookups for stable facts ("who was Nikola Tesla?"), so everyday questions don't need Claude
 - How the deck is doing: temperature, memory, disk, Wi-Fi, Tailscale address, Pi power warnings ("how's the deck?")
 - Your Klipper printers: status, progress, time left, temperatures ("how's the Trident doing?"), and pausing or resuming a print. Cancelling is two-step: "cancel the print on the Trident" → VESPER checks what's printing and asks → you say "yes" within a minute.
-- Reminders: "remind me in 20 minutes to check the print", "remind me at 5pm to call mom", "remind me Friday at 9 to pay rent", "what are my reminders", "cancel reminder 2"
+- Reminders: "remind me in 20 minutes to check the print", "remind me at 5pm to call mom", "remind me Friday at 9 to pay rent", "what are my reminders", "cancel reminder 2". They can repeat: "remind me every weekday at 8 to take my vitamins", "remind me every 2 hours to stretch"
+- Timers: "set a pizza timer for ten minutes", "how long is left?", "add 5 minutes to the pizza timer", "stop the timer". Say "snooze" (or "snooze for 5 minutes") after one rings.
+- "Good morning" or "brief me": the date, the weather at home, today's calendar and reminders, prints in progress and new mesh messages
 - Talk on the deck itself: press **V** on the CYBERDECK page, or say "Hey Vesper", and it answers out loud (see "Voice on the deck")
 - Your calendar: "what's on my calendar this week?", "add dentist to my calendar Friday at 3", "what's my next event?", with a heads-up 15 minutes before. It keeps its own events and can read your Google, iCloud or Outlook calendar (see "Calendar")
 - The mesh radio, when a Meshtastic T-Beam is plugged into the deck: "any new mesh messages?", "who's on the mesh?", "tell Dave on the mesh I'm on my way", "reply on the mesh: sounds good". It reads the message and recipient back and only transmits after your "yes" (see "Mesh radio")

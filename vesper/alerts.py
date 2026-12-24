@@ -12,14 +12,16 @@ import json
 import logging
 import time
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from .agenda import Agenda
 from .config import Settings
 from .mesh import MeshHub
+from .timers import next_due
 
 log = logging.getLogger("vesper.alerts")
 
@@ -33,6 +35,8 @@ class Reminder:
     id: int
     due: float  # unix time
     text: str
+    kind: str = "reminder"  # or "timer"
+    repeat: str = ""  # weekdays as digits ("01234") or "s7200": see timers.py
 
 
 @dataclass
@@ -64,6 +68,7 @@ class Alerts:
         self.path = settings.data_dir / "reminders.json"
         self._http_factory = http_factory
         self.reminders: list[Reminder] = []
+        self.last_fired: tuple[Reminder, float] | None = None       # for "snooze"
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
         self._next_event = 1
         self._printer_state: dict[str, tuple[str, str]] = {}  # name -> (state, filename)
@@ -76,7 +81,8 @@ class Alerts:
     def _load(self) -> None:
         try:
             rows = json.loads(self.path.read_text())
-            self.reminders = sorted((Reminder(int(r["id"]), float(r["due"]), str(r["text"])) for r in rows),
+            self.reminders = sorted((Reminder(int(r["id"]), float(r["due"]), str(r["text"]), str(r.get("kind", "reminder")),
+                                              str(r.get("repeat", ""))) for r in rows),
                                     key=lambda r: r.due)
         except (OSError, ValueError, KeyError, TypeError):
             self.reminders = []
@@ -91,17 +97,23 @@ class Alerts:
         return self._http_factory() if self._http_factory else httpx.AsyncClient(timeout=8.0)
 
     # ---- reminders ---------------------------------------------------------------
-    def add(self, due: float, text: str) -> Reminder:
+    def add(self, due: float, text: str, kind: str = "reminder", repeat: str = "") -> Reminder:
         text = text.strip().rstrip(".")
         if len(self.reminders) >= MAX_REMINDERS:
             raise ValueError(f"there are already {MAX_REMINDERS} reminders waiting")
         rid = max((r.id for r in self.reminders), default=0) + 1
-        rem = Reminder(rid, due, text)
+        rem = Reminder(rid, due, text, kind, repeat)
         self.reminders.append(rem)
         self.reminders.sort(key=lambda r: r.due)
         self._save()
         self._wake.set()
         return rem
+
+    def move(self, rem: Reminder, due: float) -> None:
+        rem.due = due
+        self.reminders.sort(key=lambda r: r.due)
+        self._save()
+        self._wake.set()
 
     def cancel(self, rid: int) -> Reminder | None:
         for r in self.reminders:
@@ -156,11 +168,25 @@ class Alerts:
         if not due:
             return 0
         self.reminders = [r for r in self.reminders if r.due > now]
+        for r in due:
+            if r.repeat:
+                try:
+                    again = next_due(r.due, r.repeat, now, ZoneInfo(self.s.timezone))
+                except ValueError:
+                    log.warning("reminder %s has a repeat I don't understand, dropping it", r.id)
+                    continue
+                self.reminders.append(replace(r, due=again))
+        self.reminders.sort(key=lambda r: r.due)
         self._save()
         for r in due:
             late = now - r.due
             suffix = f" (I was {round(late / 60)} min late, I was offline)" if late > 120 else ""
-            await self._alert("reminder", f"Reminder: {r.text}{suffix}", f"{self.s.name} reminder", "alarm_clock")
+            self.last_fired = (r, now)
+            if r.kind == "timer":
+                name = r.text if r.text.endswith("timer") else f"{r.text} timer"
+                await self._alert("reminder", f"Time's up: {name}{suffix}", f"{self.s.name} timer", "alarm_clock")
+            else:
+                await self._alert("reminder", f"Reminder: {r.text}{suffix}", f"{self.s.name} reminder", "alarm_clock")
         return len(due)
 
     async def check_printers(self) -> None:
@@ -246,6 +272,7 @@ class Alerts:
         return {
             "reminders": len(self.reminders),
             "next_reminder": asdict(self.reminders[0]) if self.reminders else None,
+            "snooze": True,
             "push": bool(self.s.ntfy_url),
             "push_error": self.last_notify_error,
             "last_event_id": self.last_event_id,
