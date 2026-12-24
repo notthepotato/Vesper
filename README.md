@@ -133,6 +133,8 @@ bash voice.sh off      # turns it off again
 
 **Privacy:** the wake word, speech-to-text ([Moonshine](https://github.com/moonshine-ai/moonshine)) and the voice ([Piper](https://github.com/OHF-Voice/piper1-gpl)'s "alan") all run on the deck through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Audio never leaves it and is never saved. Only the text goes on, exactly as if you had typed it. With the wake word off, the microphone is only open after you press V.
 
+**Memory:** voice uses about 0.5 GB on top of the local model (measured on a PC), so it's comfortable on an 8 GB Pi and tight on 4 GB. If answers get slow there, `bash local.sh 0.8B` switches to the smallest model.
+
 **How well it hears:** in tests with computer-made voices (strong accents, echo and noise included), "Hey Vesper" was noticed about 7 times in 10, with 1 false alarm in 156 sentences picked to sound like it. Real rooms will differ. Whole commands in the same tests came out word for word about 7 times in 10, though the correction rules were tuned on those same recordings. Names are the hardest part, which is one more reason it reads mesh messages back before sending. Other Piper voices: put a `vits-piper-<name>` folder from [sherpa-onnx's list](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) in `~/.vesper/models` and set `VESPER_VOICE_NAME=<name>`.
 
 ## Calendar

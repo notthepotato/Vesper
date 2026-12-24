@@ -11,6 +11,8 @@ EnvironmentFile=__DIR__/.env
 ExecStart=__DIR__/.venv/bin/python -m vesper
 Restart=on-failure
 RestartSec=5
+# if the deck runs out of memory, the local model goes first (it reloads by itself), not VESPER
+OOMScoreAdjust=-300
 
 [Install]
 WantedBy=multi-user.target

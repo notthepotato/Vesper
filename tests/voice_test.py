@@ -225,6 +225,20 @@ def test_wake_word():
     check(sound.open == 0, "the microphone is closed at the end")
 
 
+def test_pieces():
+    print("long speech")
+    import numpy as np
+    rate = v.RATE
+    noise = np.random.default_rng(1).normal(0, 0.2, 15 * rate).astype(np.float32)
+    for at in (5.0, 9.5):                               # two short breaths
+        noise[int(at * rate): int((at + 0.3) * rate)] = 0
+    pieces = v.in_pieces(noise)
+    check(all(len(p) <= v.PIECE_S * rate for p in pieces) and np.array_equal(np.concatenate(pieces), noise), "nothing lost, no piece too long")
+    cut = len(pieces[0]) / rate
+    check(5.0 <= cut <= 5.3 and len(pieces) == 3, "cut in the breaths")
+    check(len(v.in_pieces(noise[: 3 * rate])) == 1 and len(v.in_pieces(np.zeros(20 * rate, np.float32))) >= 3, "short speech stays whole; silence is fine")
+
+
 def test_off():
     print("off")
     from starlette.testclient import TestClient
@@ -241,5 +255,6 @@ if __name__ == "__main__":
     test_devices()
     test_push_to_talk()
     test_wake_word()
+    test_pieces()
     test_off()
     print(f"\nAll {PASS} checks passed.")

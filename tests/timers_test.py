@@ -86,6 +86,8 @@ async def test_alerts():
         return answer(text, al, s.timezone)
 
     check(ask("snooze") == "Nothing to snooze.", "nothing to snooze yet")
+    check(ask("set a timer") == "For how long?" and ask("ten minutes") == "Timer set for 10 minutes.", "asks for the missing length")
+    check(ask("ten minutes") is None and ask("stop the timer") == "Stopped the 10 minute timer.", "...and only takes one answer")
     check(ask("set a pizza timer for ten minutes") == "Pizza timer set for 10 minutes.", "a named timer")
     check(ask("remind me every day at 9 to take my vitamins").startswith("Reminder set every day, next "), "a daily reminder")
     al = Alerts(s, client)

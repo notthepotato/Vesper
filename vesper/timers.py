@@ -125,6 +125,7 @@ def first_due(repeat: str, at: clock, now: datetime) -> float:
 _PLEASE = r"^\s*(?:(?:please|can\s+you|could\s+you)\s+)?"
 TIMER_SET = re.compile(_PLEASE + r"(?:(?:set|start|make|create|begin|run|give\s+me)\s+(?:up\s+)?)(?P<rest>.*\btimer\b.*?)[\s.!?]*$", re.I)
 TIMER_BARE = re.compile(rf"^\s*(?:timer\s+(?:for\s+)?(?P<a>{LENGTH.pattern})|(?P<b>{LENGTH.pattern})\s+timer)[\s.!]*$", re.I)
+ONLY_LENGTH = re.compile(rf"^\s*(?:(?:make\s+it|for|about)\s+)?(?P<len>{LENGTH.pattern})[\s.!]*$", re.I)       # "for how long?"
 TIMER_LEFT = re.compile(
     r"^\s*(?:how\s+(?:much\s+time|much|long|many\s+minutes)(?:'s|\s+is|\s+are|\s+do\s+i\s+have|\s+does)?\s*(?:left|remaining|to\s+go|have\s+left)?"
     r"(?:\s+(?:left|remaining))?(?:\s+(?:on|in|for|is|does))?(?:\s+(?:the|my))?(?P<a>(?:\s+[\w-]+)*?)\s*(?P<word>timers?)?(?:\s+(?:left|have\s+left|got\s+left))?|"
@@ -168,6 +169,9 @@ def answer(text: str, alerts: "Alerts", tz: str) -> str | None:
 
 
 def _timer(text: str, alerts: "Alerts") -> str | None:
+    asked, alerts.asked_length = alerts.asked_length, 0.0
+    if asked and time.monotonic() - asked < 60 and (m := ONLY_LENGTH.match(text)):
+        text = f"set a {m.group('len')} timer"
     if m := TIMER_ADD.match(text):
         hits = _timers(alerts, m.group("name"))
         if len(hits) != 1:
@@ -200,7 +204,10 @@ def _timer(text: str, alerts: "Alerts") -> str | None:
     name = _FILLER.sub(" ", LENGTH.sub(" ", rest))
     name = re.sub(r"\s+", " ", name).strip(" ,.-")
     if not span:
-        return "For how long? Say it like \"set a 10 minute timer\"." if not name else None
+        if name:
+            return None
+        alerts.asked_length = time.monotonic()
+        return "For how long?"
     secs = seconds(span.group(0))
     if not 1 <= secs <= MAX_S:
         return "Timers can be from a second to 60 days."

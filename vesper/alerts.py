@@ -69,6 +69,7 @@ class Alerts:
         self._http_factory = http_factory
         self.reminders: list[Reminder] = []
         self.last_fired: tuple[Reminder, float] | None = None       # for "snooze"
+        self.asked_length = 0.0         # when "for how long?" was asked (monotonic)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
         self._next_event = 1
         self._printer_state: dict[str, tuple[str, str]] = {}  # name -> (state, filename)

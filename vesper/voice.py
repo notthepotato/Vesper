@@ -30,6 +30,7 @@ RATE = 16000
 CHUNK = 512                 # samples; what the speech detector wants, 32 ms
 START_WAIT_S = 6.0          # give up if you say nothing
 END_SILENCE_S = 0.8         # you've finished
+PIECE_S = 6.5               # the speech model returns nothing at all for much more than 8 s, so longer goes in pieces
 MAX_SPEECH_S = 20.0
 LEAD_S = 0.35               # sound kept from before speech was noticed, so the first word isn't clipped
 TAIL_S = 0.3               # silence kept after the last word: with too much of it, the speech model returns nothing
@@ -232,6 +233,20 @@ class Sound:
             p.kill()
 
 
+def in_pieces(audio: Any) -> list[Any]:
+    """Cuts long speech at its quietest moments, so no piece is longer than PIECE_S and few words get split."""
+    import numpy as np
+    out, most, step = [], int(PIECE_S * RATE), RATE // 50
+    while len(audio) > most:
+        first = most // 2
+        rows = np.asarray(audio[first:most][: (most - first) // step * step]).reshape(-1, step)
+        loud = np.convolve((rows ** 2).mean(axis=1), np.ones(7) / 7, mode="valid")       # over 0.14 s: a gap, not a consonant
+        cut = first + (int(loud.argmin()) + 3) * step
+        out.append(audio[:cut])
+        audio = audio[cut:]
+    return [*out, audio]
+
+
 # ---- models --------------------------------------------------------------------------------
 
 class Models:
@@ -306,9 +321,13 @@ class Models:
         return speaking
 
     def transcribe(self, chunks: list[Any]) -> str:
+        audio = self._np.concatenate(chunks)
+        return " ".join(filter(None, (self._transcribe(a) for a in in_pieces(audio))))
+
+    def _transcribe(self, audio: Any) -> str:
         np = self._np
         s = self._stt.create_stream()
-        s.accept_waveform(RATE, np.concatenate([*chunks, np.zeros(RATE // 2, dtype=np.float32)]))   # it clips the end without this
+        s.accept_waveform(RATE, np.concatenate([audio, np.zeros(RATE // 2, dtype=np.float32)]))   # it clips the end without this
         self._stt.decode_stream(s)
         return s.result.text.strip()
 

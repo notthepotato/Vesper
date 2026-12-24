@@ -17,8 +17,12 @@ case "$(uname -m)" in
 esac
 
 echo "==> Installing system packages"
-sudo apt-get update -qq
-sudo apt-get install -y -qq python3-venv python3-pip
+if dpkg -s python3-venv python3-pip >/dev/null 2>&1; then
+  echo "    already there"
+else
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq python3-venv python3-pip
+fi
 
 echo "==> Creating Python environment (.venv)"
 python3 -m venv .venv

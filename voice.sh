@@ -44,6 +44,12 @@ DATA="${DATA:-$HOME/.vesper}"
 MODELS="${DATA/#\~/$HOME}/models"
 mkdir -p "$MODELS"
 
+mem_gb="$(awk '/MemTotal/ {printf "%.0f", $2 / 1048576}' /proc/meminfo)"
+if [ "$mem_gb" -lt 6 ] && [ -n "$(env_value VESPER_LOCAL_MODEL)" ]; then
+  say "Voice takes about half a gigabyte of memory. With a local model on this ${mem_gb} GB deck that's a squeeze:"
+  say "if answers get slow, switch to the smallest model with: bash local.sh 0.8B"
+fi
+
 say "==> Sound tools"
 if ! command -v arecord >/dev/null || ! command -v aplay >/dev/null; then
   sudo apt-get install -y -qq alsa-utils
