@@ -165,6 +165,9 @@ def create_app(settings: Settings, brain) -> Starlette:
         alerts = getattr(brain, "alerts", None)
         if alerts is not None:
             tasks.append(asyncio.create_task(alerts.run()))  # reminders and printer alerts
+        room = getattr(brain, "room", None)
+        if room is not None:
+            tasks.append(asyncio.create_task(room.run()))
         talk = getattr(brain, "voice", None)
         if talk is not None:
             talk.start(asyncio.get_running_loop())

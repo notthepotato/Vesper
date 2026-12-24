@@ -25,6 +25,7 @@ What VESPER can do right now:
 - Your calendar: "what's on my calendar this week?", "add dentist to my calendar Friday at 3", "what's my next event?", with a heads-up 15 minutes before. It keeps its own events and can read your Google, iCloud or Outlook calendar (see "Calendar")
 - The mesh radio, when a Meshtastic T-Beam is plugged into the deck: "any new mesh messages?", "who's on the mesh?", "tell Dave on the mesh I'm on my way", "reply on the mesh: sounds good". It reads the message and recipient back and only transmits after your "yes" (see "Mesh radio")
 - Your PC: "lock my PC", "open Discord", "volume up", "next song", "how's my PC doing?", "shut down my PC", "run the command ipconfig on my PC" (see "Your PC")
+- The room, with a [CYD Human Detector](https://github.com/notthepotato/CYD-Human-Detector) on your Wi-Fi: "is anyone in my room?", "has anyone been in my room today?", and alerts you missed are said again when you come back (see "Room sensor")
 - Alerts it sends on its own: reminders when they're due, and a printer finishing, failing or being cancelled. They pop up on the CYBERDECK page (it beeps), and on your phone too if you set up ntfy (see "Push notifications")
 - Long-term notes: "remember the Trident has the 0.6 nozzle on now", "forget note 3"
 
@@ -269,6 +270,23 @@ VESPER can work your Windows or Linux PC once you run a small app on it, VESPER 
 - After VESPER reads you mesh messages or a linked calendar, Claude searches the web, or it looks something up on Wikipedia, models can't use the PC until a new conversation, because other people wrote that text. They also can't unless you just mentioned your PC.
 - **Pause** in the app stops everything, and closing it disconnects. `bash pc.sh new` makes old codes useless, and `bash pc.sh off` turns it all off.
 
+## Room sensor
+
+If you have a [CYD Human Detector](https://github.com/notthepotato/CYD-Human-Detector) on the same Wi-Fi, VESPER can tell when someone's in the room. It's off until you set it up:
+
+```bash
+bash room.sh                 # finds it at humandetector.local
+bash room.sh 192.168.1.50    # or at the address on its screen
+bash room.sh off
+```
+
+- **Ask:** "is anyone in my room?", "how many people are in the room?", "when was someone last in here?", "has anyone been in my room today?"
+- **Alerts you missed:** with voice on, a reminder, timer or print alert that goes off in an empty room is said again when someone comes in ("While you were out: ..."). It's still said on time and pushed to your phone as usual, because a radar can lose someone who sits very still.
+- **"Welcome back"** (optional): `VESPER_GREET=on` says hello when someone returns after 15 minutes or more.
+- Walking in only makes it speak between 8 AM and 10 PM. `VESPER_GREET_HOURS=9-23` changes that.
+
+The detector needs firmware with a web app and home Wi-Fi turned on, nothing else: VESPER only reads its status page and never changes it. Who comes and goes stays in the deck's memory. It isn't saved, isn't pushed anywhere, and no model sees it, so it never reaches Claude. The sensor can't tell who it is, and "in the room" means within its alert distance.
+
 ## Adding a tool
 
 Tools live in `vesper/tools.py`. Write one, add it to the list at the bottom of `build_tools()`, and restart (`sudo systemctl restart vesper`). VESPER allows it automatically.
@@ -287,6 +305,7 @@ Make the description clear, because that's how Claude (and the local model) deci
 .venv/bin/python tests/smoke_test.py     # tools, reminders and alerts, Claude wiring, HTTP API
 .venv/bin/python tests/store_test.py     # power cuts, damaged files, a full disk, backup and restore
 .venv/bin/python tests/router_test.py    # instant / on-device / Claude routing, reminders, the mesh, the calendar, the "yes" flows, with a fake Ollama
+.venv/bin/python tests/room_test.py      # the room sensor, with a pretend detector
 .venv/bin/python tests/pc_test.py        # PC control end to end; pc_agent_test.py tests the PC app itself (also on Windows)
 .venv/bin/python tests/voice_test.py     # push to talk, the wake word, follow-ups, with a pretend microphone and models
 ```
@@ -306,12 +325,13 @@ They run offline with Claude, Ollama and the internet faked out. GitHub Actions 
 - **No push notifications**: check `VESPER_NTFY_URL` matches the topic in the ntfy app exactly, then look at `/status` → `alerts.push_error`.
 - **"I can't see the mesh right now"**: CYBERDECK isn't running, or it's older than the version that shares the mesh. Update it with `bash install.sh --update` in `~/Mini-Cyberdeck` and restart it.
 - **"I can't reach your PC"**: open VESPER PC and read the line at the top. "Can't reach the deck" usually means it's on another network: use Tailscale on both, then run `bash pc.sh` again for a code with the new address.
+- **"The room sensor isn't working right now"**: the reason is in the reply. "Can't reach it" usually means it's off, or its address changed: run `bash room.sh` again with the address on its screen.
 - **A reminder came late**: VESPER was off when it was due; it fires as soon as it starts again and says how late it was.
 
 ## Next phases
 
 - **Phase 2:** done so far: calculator, world time, Wikipedia, deck health, print pause/resume and confirmed cancel, reminders and printer alerts with ntfy push, the mesh radio, calendar, PC control
-- **Phase 3:** voice on the deck itself is done (push to talk, wake word, spoken replies). Still to come: presence sensing with an RD-03D radar
+- **Phase 3:** voice on the deck itself is done (push to talk, wake word, spoken replies), and so is presence sensing with an RD-03D radar, through the CYD Human Detector
 
 ## License
 

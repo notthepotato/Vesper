@@ -71,6 +71,17 @@ def _choice(name: str, allowed: tuple[str, ...]) -> str:
     return val if val in allowed else allowed[0]
 
 
+def _hours(raw: str, default: tuple[int, int]) -> tuple[int, int]:
+    """'8-22' -> (8, 22)."""
+    m = re.fullmatch(r"\s*(\d{1,2})\s*-\s*(\d{1,2})\s*", raw)
+    return (int(m.group(1)) % 24, int(m.group(2))) if m and int(m.group(1)) <= 24 and int(m.group(2)) <= 24 else default
+
+
+def _sensor(raw: str) -> str:
+    raw = raw.strip().rstrip("/")
+    return raw if not raw or raw.startswith(("http://", "https://")) else "http://" + raw
+
+
 def _brain(mode: str, local_model: str) -> str:
     if mode in {"auto", "local", "claude"}:
         if mode != "claude" and not local_model:
@@ -143,6 +154,12 @@ class Settings:
     mic: str = ""  # ALSA device; empty = find one
     speaker: str = ""
 
+    # Is anyone in the room? The CYD Human Detector, over your own Wi-Fi (room.sh sets this up)
+    sensor_url: str = ""
+    sensor_password: str = field(default="", repr=False)
+    greet: bool = False  # say hello when someone comes back
+    greet_hours: tuple[int, int] = (8, 22)  # no speaking up when someone walks in outside these
+
     pc_key: str = field(default="", repr=False)  # shared with VESPER PC on your computer; pc.sh makes it
 
     data_dir: Path = Path.home() / ".vesper"
@@ -193,6 +210,10 @@ class Settings:
             voice=_env("VOICE_NAME", "en_GB-alan-medium"),
             mic=_env("MIC"),
             speaker=_env("SPEAKER"),
+            sensor_url=_sensor(_env("SENSOR")),
+            sensor_password=_env("SENSOR_PASSWORD"),
+            greet=_bool("GREET", False),
+            greet_hours=_hours(_env("GREET_HOURS"), (8, 22)),
             pc_key=_env("PC_KEY"),
             data_dir=Path(_env("DATA_DIR", str(Path.home() / ".vesper"))).expanduser(),
             brain=_brain(_env("BRAIN").lower(), _env("LOCAL_MODEL")),

@@ -34,6 +34,7 @@ from .mesh import BROADCAST, Draft, MeshError, MeshHub
 from . import everyday, timers
 from .pc import ABOUT_PC, ASK_FIRST, Job, PCError, PCHub, SAYS_PC, parse as parse_pc
 from .briefing import MORNING, briefing
+from .room import Room
 from .tools import build_tools, describe_due, parse_clock, send_printer_command
 from .voice import Voice
 from .when import parse_span, parse_when
@@ -175,12 +176,15 @@ class Router:
             tools = build_tools(settings, self.memory, client_factory=http_factory, alerts=self.alerts,
                                 mesh=self.mesh, agenda=self.agenda, lists=self.lists, pc=self.pc)
             self.local = LocalBrain(settings, self.memory, tools, client_factory=http_factory)
+        self.room = Room(settings, http_factory)
         self.voice: Voice | None = None
         if settings.voice_on:
             self.voice = Voice(settings, self.ask)
             self.alerts.on_alert = self._speak_alert
+            self.room.say = self.voice.announce
         self._pending_clear: tuple[str, float] | None = None    # what "yes" empties: a list, or "" for all reminders; expiry
         self._pending_pc: tuple[Job, float] | None = None       # what "yes" does on the PC, expiry
+        self._about_room = False        # the reply says who's in the room: that stays out of every model too
         self._private = False           # the reply holds what a PC command printed: keep it out of every model
         self._lock = asyncio.Lock()
         self._last_activity = 0.0
@@ -195,6 +199,7 @@ class Router:
     def _speak_alert(self, kind: str, text: str) -> None:
         if self.voice and self.s.speak_alerts and kind != "mesh":      # strangers don't get to talk in your room
             self.voice.announce(text)
+            self.room.alert(kind, text)
 
     # ---- helpers ---------------------------------------------------------------
     def _now(self) -> datetime:
@@ -547,7 +552,8 @@ class Router:
         self.last_error = reply.error
         self._last_activity = time.monotonic()
         reply.private = self._private
-        said = "(ran it on the PC; what it printed was shown to the user only)" if self._private else reply.reply
+        said = "(ran it on the PC; what it printed was shown to the user only)" if self._private else \
+            "(told the user what the room sensor sees)" if self._about_room else reply.reply
         if reply.brain == "claude":
             self._since_claude = []
         else:
@@ -623,6 +629,7 @@ class Router:
             mode = self.s.brain
             self.mesh.draft = self.pc.draft = None
             self.pc.near, self.pc.mentioned, self._private = near, bool(ABOUT_PC.search(text)), False
+            self._about_room = False
 
             # Things that need your "yes" work the same in every mode, and any other message drops the question.
             if REFUSE.match(text) and (self._pending_cancel or self._pending_mesh or self._pending_clear or self._pending_pc):
@@ -657,6 +664,9 @@ class Router:
                 return self._finish(await self._claude(question, start, new, note="you asked for Claude"), text)
 
             instant = await self._print_pause(text)
+            if instant is None:
+                instant = self.room.answer(text)
+                self._about_room = instant is not None
             if instant is None and MORNING.match(text):
                 instant = await briefing(self.s, self.alerts, self.agenda, self.mesh, self._client, self.lists)
             if instant is None:
@@ -714,6 +724,7 @@ class Router:
                 "mesh": self.mesh.status(),
                 "calendar": self.agenda.status(),
                 "pc": self.pc.status(),
+                "room": self.room.status(),
                 "voice": self.voice.status() if self.voice else None,
             }
         )
