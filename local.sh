@@ -13,6 +13,7 @@ MIN_OLLAMA="0.17.5"   # first Ollama release that runs Qwen3.5
 [ -f .env ] || { echo "Run install.sh first."; exit 1; }
 
 set_env() {   # set_env KEY VALUE in .env (in place if the line exists)
+  if [ -n "$(tail -c 1 .env)" ]; then echo >> .env; fi     # a last line without its line break
   if grep -q "^$1=" .env; then
     sed -i "s|^$1=.*|$1=$2|" .env
   else

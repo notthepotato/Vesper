@@ -11,6 +11,7 @@ umask 077
 say() { printf '%s\n' "$*"; }
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1 | tr -d '"'"'"; }
 set_env() {
+  if [ -n "$(tail -c 1 .env)" ]; then echo >> .env; fi     # a last line without its line break
   if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else echo "$1=$2" >> .env; fi
 }
 restart() {
@@ -66,7 +67,7 @@ say ""
 say "1. On your PC, get VESPER PC:"
 say "   Windows: https://github.com/notthepotato/Vesper/releases/latest/download/VesperPC.exe"
 say "   Linux:   python3 pc/vesper_pc.py  (from a copy of this folder)"
-say "2. Paste this pairing code into it. Keep it private, like a password:"
+say "2. Paste this pairing code into it and press Pair. Keep it private, like a password:"
 say ""
 say "$CODE"
 say ""

@@ -17,6 +17,7 @@ ask() {
 }
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1 | tr -d '"'"'"; }
 set_env() {
+  if [ -n "$(tail -c 1 .env)" ]; then echo >> .env; fi     # a last line without its line break
   if grep -q "^$1=" .env; then sed -i "s|^$1=.*|$1=$2|" .env; else echo "$1=$2" >> .env; fi
 }
 restart() {
@@ -83,11 +84,14 @@ fetch "tts-models/vits-piper-$VOICE.tar.bz2" a48d4017da0f77668b27bed63fe6e04dd64
 fetch "kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2" f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a
 
 say "==> Microphone and speaker"
+in_audio() { "$@"; }
 case " $(id -nG) " in *" audio "*) ;; *)
   sudo usermod -aG audio "$(id -un)"
-  say "    added you to the 'audio' group (VESPER picks it up when it restarts)" ;;
+  say "    added you to the 'audio' group (VESPER picks it up when it restarts)"
+  # a new group only counts from the next login, so the test below borrows it
+  case " $(id -nG "$(id -un)") " in *" audio "*) in_audio() { sg audio -c "$*"; } ;; esac ;;
 esac
-if ! .venv/bin/python -m vesper.voice; then
+if ! in_audio .venv/bin/python -m vesper.voice; then
   say "    Plug in a USB microphone (or speakerphone) and run this again."
   say "    To choose devices yourself, set VESPER_MIC and VESPER_SPEAKER in .env; 'arecord -L' lists the names."
   ask "    Turn voice on anyway? [y/N]" n || exit 1

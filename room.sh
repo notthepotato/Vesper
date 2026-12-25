@@ -45,7 +45,7 @@ URL="${URL:-humandetector.local}"
 case "$URL" in http://*|https://*) ;; *) URL="http://$URL" ;; esac
 URL="${URL%/}"
 case "$URL" in *[[:space:]\"\'\\]*) say "That doesn't look like an address."; exit 1 ;; esac
-PASS="$(env_value VESPER_SENSOR_PASSWORD)"
+PASS="$(sed -n 's/^VESPER_SENSOR_PASSWORD=//p' .env | tail -n 1)"      # as it is: it may have quotes in it
 
 # prints: ok, password, name, radar, other or none. The password goes in on stdin, so it's in no process list.
 try() {
