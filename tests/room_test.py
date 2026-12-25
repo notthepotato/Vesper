@@ -171,16 +171,34 @@ async def main():
     await w.go(room, 3)
     check("radar isn't answering" in room.answer("is anyone here") and room.status()["present"] is None, "radar unplugged")
     w.radar = True
-    for reply, why in ((httpx.Response(401), "password"), (httpx.Response(200, text="<html>"), "isn't"), (httpx.Response(200, json=[1]), "isn't"),
+    for reply, why in ((httpx.Response(401), "password"), (httpx.Response(403), "own name"), (httpx.Response(200, text="<html>"), "isn't"), (httpx.Response(200, json=[1]), "isn't"),
                        (httpx.Response(200, json={"present": True}), "isn't"), (httpx.Response(200, json={"present": True, "radar": {"ok": True}, "history": [{}]}), "isn't"),
                        (httpx.Response(302, headers={"Location": "http://evil.test"}), "oddly"), (httpx.Response(200, content=b"x" * 40000), "oddly")):
         w.reply = reply
         await room.check(w.client)
         check(why in room.error, f"{reply.status_code}: {room.error}")
     check(all(r.url.host == "humandetector.test" for r in w.asked), "never sent anywhere else")
+    w.reply = httpx.Response(401)
+    await room.check(w.client)
+    check(room.wait == 300, "a password it turned down isn't tried again for minutes")
+    for _ in range(6):
+        await room.check(w.client)
+    check(room.wait == 3600 and "didn't take the password" in room.answer("is anyone here"), "then hours, and it says why")
+    w.down = True
+    await room.check(w.client)
+    check(room.wait == 3600, "going offline in between doesn't start it guessing again")
+    w.down, w.reply = False, httpx.Response(403)
+    await room.check(w.client)
+    check("own name or IP" in room.error, "wrong name")
     w.reply = None
     await room.check(w.client)
-    check(room.known, "and it recovers")
+    check(room.known and room.wait == 3, "and it recovers")
+    import dataclasses
+    bare = w.room(dataclasses.replace(s, sensor_password=""))
+    w.reply = httpx.Response(401)
+    await bare.check(w.client)
+    check("needs its password now" in bare.error and "Authorization" not in w.asked[-1].headers and bare.wait == 20, "no password set: says where it is")
+    w.reply = None
 
     # inside VESPER
     router = Router(s)

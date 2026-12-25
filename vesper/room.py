@@ -27,6 +27,8 @@ log = logging.getLogger("vesper.room")
 
 CHECK_S = 3.0
 RETRY_S = 20.0              # while it can't be reached
+REFUSED_S = 300.0           # after it turned our password down, doubling up to MAX_REFUSED_S: five wrong ones and it
+MAX_REFUSED_S = 3600.0      # refuses everyone for a while, you included
 FRESH_S = 15.0              # an answer older than this says nothing about now
 EMPTY_S = 60.0              # nobody for this long: the room is empty, not just someone sitting still
 GREET_AFTER_S = 15 * 60.0   # a trip to the kitchen isn't worth a hello
@@ -52,6 +54,7 @@ class Room:
         self.url = settings.sensor_url
         self.say: Callable[[str], None] | None = None       # out loud; None without voice
         self.error = ""
+        self._refused = 0                       # times in a row our password was turned down
         self._http_factory = http_factory
         self._clock = clock
         self._checked = 0.0                     # the last good answer
@@ -69,15 +72,29 @@ class Room:
         try:
             r = await client.get(f"{self.url}/api/status", auth=auth)
             if r.status_code == 401:
-                raise ValueError("it wants its web app password (VESPER_SENSOR_PASSWORD)")
+                if auth:
+                    self._refused += 1
+                    raise ValueError("it didn't take the password. Run bash room.sh with the one on its screen, under Wi-Fi, Open on your phone, "
+                                     "or your own if you set one")
+                raise ValueError("it needs its password now. Run bash room.sh; the password is on its screen, under Wi-Fi, Open on your phone")
+            if r.status_code == 403:
+                raise ValueError("it only answers to its own name or IP address. Run bash room.sh with the address on its screen")
             if r.status_code != 200 or len(r.content) > MAX_REPLY:
                 raise ValueError(f"it answered oddly (HTTP {r.status_code})")
+            self._refused = 0
             self._take(r.json())
         except httpx.HTTPError:
             self._fail("can't reach it")
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             own = type(e) is ValueError
             self._fail(str(e) if own else "that isn't a Human Detector, or it's too old")
+
+    @property
+    def wait(self) -> float:
+        """Seconds until the next question."""
+        if self._refused:
+            return min(REFUSED_S * 2 ** min(self._refused - 1, 10), MAX_REFUSED_S)
+        return RETRY_S if self.error else CHECK_S
 
     def _fail(self, why: str) -> None:
         if why != self.error:
@@ -213,7 +230,7 @@ class Room:
                 except Exception:       # one odd answer mustn't end the watch
                     log.exception("room sensor")
                     self._fail("something went wrong reading it")
-                await asyncio.sleep(RETRY_S if self.error else CHECK_S)
+                await asyncio.sleep(self.wait)
 
 
 _WHERE = r"(?:\s+(?:in\s+(?:my|the|this)\s+(?:bed)?room|(?:at\s+)?home|(?:in\s+)?here|there|around|by\s+the\s+deck))"

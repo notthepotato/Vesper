@@ -47,7 +47,7 @@ URL="${URL%/}"
 case "$URL" in *[[:space:]\"\'\\]*) say "That doesn't look like an address."; exit 1 ;; esac
 PASS="$(env_value VESPER_SENSOR_PASSWORD)"
 
-# prints: ok, password, radar, other or none. The password goes in on stdin, so it's in no process list.
+# prints: ok, password, name, radar, other or none. The password goes in on stdin, so it's in no process list.
 try() {
   printf '%s' "$PASS" | python3 -c '
 import base64, json, sys, urllib.error, urllib.request
@@ -61,7 +61,7 @@ try:
     st["present"], st["history"]
     print("ok" if st["radar"]["ok"] else "radar")
 except urllib.error.HTTPError as e:
-    print("password" if e.code == 401 else "other")
+    print({401: "password", 403: "name"}.get(e.code, "other"))
 except OSError:
     print("none")
 except (ValueError, KeyError, TypeError):
@@ -72,14 +72,19 @@ except (ValueError, KeyError, TypeError):
 say "==> Looking for the detector at $URL"
 GOT="$(try)"
 if [ "$GOT" = "password" ]; then
-  read -r -s -p "    Its web app password: " PASS || PASS=""
+  say "    It needs its password: on its screen, tap the gear, Wi-Fi, Open on your phone. If you set your own, use that."
+  read -r -s -p "    Password: " PASS || PASS=""
   say ""
   GOT="$(try)"
 fi
 case "$GOT" in
   ok) say "    Found it." ;;
   radar) say "    Found it, but its radar isn't answering. Check the radar's wires; VESPER will use it once that works." ;;
-  password) say "    That's not the password. It's in the detector's web app, under Settings > Network."; exit 1 ;;
+  password)
+    say "    It didn't take that. After a few wrong ones the detector refuses every password for 30 seconds,"
+    say "    so wait a moment, then run this again."
+    exit 1 ;;
+  name) say "    It only answers to its own name or IP address. Use the one at the top right of its screen: bash room.sh 192.168.1.50"; exit 1 ;;
   other) say "    Something answered there, but it isn't a Human Detector."; exit 1 ;;
   *)
     say "    Nothing answered. The detector has to be on your home Wi-Fi (Settings > Wi-Fi > Home on its screen)."

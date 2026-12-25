@@ -285,7 +285,9 @@ bash room.sh off
 - **"Welcome back"** (optional): `VESPER_GREET=on` says hello when someone returns after 15 minutes or more.
 - Walking in only makes it speak between 8 AM and 10 PM. `VESPER_GREET_HOURS=9-23` changes that.
 
-The detector needs firmware with a web app and home Wi-Fi turned on, nothing else: VESPER only reads its status page and never changes it. Who comes and goes stays in the deck's memory. It isn't saved, isn't pushed anywhere, and no model sees it, so it never reaches Claude. The sensor can't tell who it is, and "in the room" means within its alert distance.
+If the detector asks for a password (new ones do, from version 2.13.0), `room.sh` asks you for it: it's on the detector's screen under the gear, **Wi-Fi**, **Open on your phone**, or your own if you set one. It's kept in `.env`.
+
+The detector needs home Wi-Fi turned on, nothing else: VESPER only reads its status page and never changes it. Who comes and goes stays in the deck's memory. It isn't saved, isn't pushed anywhere, and no model sees it, so it never reaches Claude. The sensor can't tell who it is, and "in the room" means within its alert distance.
 
 ## Adding a tool
 
